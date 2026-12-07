@@ -168,10 +168,14 @@ echo "=========== FT objective: ${DISTILL_METHOD}, SRRL weight: ${SRRL_WEIGHT}; 
 # For QAT models, keep finetuning with full_param checkpoint, which keeps the original un-parametrized weights
 #MODEL_NAME="QAT5bNT0p1mulPCNetNoBatchNorm_PCConvReLU6_0.0eps_S2NoisyIYAsXZAs0_dopri5Solver_1.75TEnd_0.0001Tol_0.001WD_128BS_0.01LR_3K1S48C_0.25Dropout_18Layers_2Pool_scanGFI_5REP"
 #######################################################################################################################
-CKPT="best"
-if [[ "$MODEL_NAME" == *QAT* ]]; then
-  CKPT="full_param_best"
+CKPT="${CKPT:-best}"
+if [[ "$MODEL_NAME" == *QAT* && "$CKPT" != full_param_* ]]; then
+  CKPT="full_param_${CKPT}"
 fi
+OPTIONAL_MODEL_ARGS=()
+for key in LINEAR_BIAS MEASURED_ACTIVATION_SCOPE; do
+  if [[ -n "${!key:-}" ]]; then OPTIONAL_MODEL_ARGS+=("--${key,,}" "${!key}"); fi
+done
 
 if [[ "$MODEL_NAME" == *C100* ]]; then
   _task="cifar100"
@@ -233,6 +237,7 @@ for one_over_q in "${ONE_OVER_Q_LIST[@]}"; do
           echo "log dir: ${LOGDIR}/train_${EXP}_No_2_ReLU6_2State_${n_bits}_${nl}_${nt}_${R_max}.log"
           source ./launch_scripts/final_head_args.sh
           python train_ode_cifar.py "${FINAL_HEAD_ARGS[@]}" \
+            "${OPTIONAL_MODEL_ARGS[@]}" \
             --dataset       "${_task}" \
             --num_classes   "${N_CLASSES}" \
             --save_path     "${MODEL_DIR}" \
@@ -245,6 +250,7 @@ for one_over_q in "${ONE_OVER_Q_LIST[@]}"; do
             --optim         "SGD" \
             --learning_rate "${FT_LEARNING_RATE}" \
             --eval_every    "${EVAL_EVERY:-2}" \
+            --final_eval_only "${FINAL_EVAL_ONLY:-false}" \
             --num_epochs    "${FT_NUM_EPOCHS}" \
             --warmup_epoch  "${WARMUP_FT}" \
             --img_type      "${IMG_TYPE}" \

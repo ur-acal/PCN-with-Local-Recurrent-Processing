@@ -41,10 +41,17 @@ checkpoint/
 logs/
 hw_validation_data/
 
-# Original dense coupler exports; retain the independent 150-point bank.
+# Original coupler exports; retain the independent runtime banks and manifests.
 /hardware_data/mc_45_corners/coupler_full_range_0p6/
 /hardware_data/mc_45_corners/coupler_full_range_0p6_1024/
+/hardware_data/mc_45_corners/coupler_low_volt_cascode_raw/
 /hardware_data/mc_45_corners/1022_RELU_Voltage_raw/
+/hardware_data/mc_45_corners/coupler_full_range_old_0p6V/
+
+# Local WTA source documents; keep runtime Buffer CSVs and histogram_bins.xlsx.
+/hardware_data/mc_45_corners/wta/*.docx
+# Full-resolution backup; keep the adaptive Buffer bank and its manifest.
+/hardware_data/mc_45_corners/wta/Buffer_raw/
 
 # Downloaded model initialization weights and local backup/download artifacts
 pretrained/official/

@@ -967,9 +967,11 @@ class ToggleBaseFFFB(ODEXInitFFFB):
 
     def _run_cycles(self, y, z, cycle_params):
         n_cycles = 1 if self.toggle_n_cycles is None else int(self.toggle_n_cycles)
-        for _ in range(n_cycles):
+        for cycle in range(n_cycles):
             if self.reset_z:
                 z = torch.zeros_like(z)
+                if cycle and getattr(self, '_record_pulse_traj', False):
+                    self._record_pulse_state(y, z)
             y, z = self.run_one_cycle(y, z, cycle_params)
         self._last_toggle_z = z
         return y
@@ -979,8 +981,12 @@ class ToggleBaseFFFB(ODEXInitFFFB):
         if self.return_init:
             return y
         z = self.init_z(y)
+        if getattr(self, '_record_pulse_traj', False):
+            self._start_pulse_recording(y, z)
         cycle_params = self.resolve_cycle_params(y)
         y = self._run_cycles(y, z, cycle_params)
+        if getattr(self, '_record_pulse_traj', False):
+            self._finish_pulse_recording()
         return self._finish_forward(y)
 
 
@@ -1623,6 +1629,24 @@ class ToggleODEXInitKeep(ToggleODEXInitFFFB):
 class TogglePulseFFFB(ToggleAveragedPhysicalFFFB):
     supports_post_quant_mismatch = False
 
+    def _start_pulse_recording(self, y, z):
+        self._pulse_record_states = ([], [])
+        self._pulse_record_times = []
+        self._pulse_record_time = 0.0
+        self._record_pulse_state(y, z)
+
+    def _record_pulse_state(self, y, z, duration=0.0):
+        self._pulse_record_time += float(duration)
+        self._pulse_record_times.append(self._pulse_record_time)
+        for records, value in zip(self._pulse_record_states, (y, z)):
+            records.append(value.detach().reshape(value.shape[0], -1).cpu().clone())
+
+    def _finish_pulse_recording(self):
+        self._last_full_traj = tuple(
+            torch.stack(records).numpy() for records in self._pulse_record_states)
+        self._last_full_steps = np.asarray(self._pulse_record_times)
+        del self._pulse_record_states, self._pulse_record_times
+
     def __init__(self, enable_dtc_nonideality=False,
                  dtc_leading_edge_variation_std=0.0,
                  dtc_width_variation_mean=0.0,
@@ -2086,6 +2110,8 @@ class TogglePulseFFFB(ToggleAveragedPhysicalFFFB):
             z = self.integrate_pulse_slice(
                 z, dt, rhs_fn, "z", slice_idx, constant_rhs=constant_rhs,
                 active_coupler_count=active_coupler_count)
+            if getattr(self, '_record_pulse_traj', False):
+                self._record_pulse_state(y_hold, z, dt)
         return z
 
     def run_y_stage(self, y, h_hold, T_y):
@@ -2113,6 +2139,8 @@ class TogglePulseFFFB(ToggleAveragedPhysicalFFFB):
             y = self.integrate_pulse_slice(
                 y, dt, rhs_fn, "y", slice_idx, constant_rhs=constant_rhs,
                 active_coupler_count=active_coupler_count)
+            if getattr(self, '_record_pulse_traj', False):
+                self._record_pulse_state(y, self._pulse_record_z, dt)
         return y
 
     def run_one_cycle(self, y, z, cycle_params):
@@ -2121,7 +2149,11 @@ class TogglePulseFFFB(ToggleAveragedPhysicalFFFB):
         T_z, T_y = cycle_params
         z = self.run_z_stage(y, z, T_z)
         h = self.act_fn(z)
+        if getattr(self, '_record_pulse_traj', False):
+            self._pulse_record_z = z
         y = self.run_y_stage(y, h, T_y)
+        if getattr(self, '_record_pulse_traj', False):
+            del self._pulse_record_z
         return y, z
 
 

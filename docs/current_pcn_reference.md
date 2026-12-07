@@ -266,6 +266,9 @@ pretrained model; verified checkpoint discovery rejects zero or multiple
 matches. Use a fresh `ft_root` for any mode that runs FT.
 
 ```bash
+# CiFAIR-10 / 1022 ReLU: see the lower-LR recipe note in the pinned toggle
+# command under "Main-model SLURM training" below. It is validated for toggle
+# only, NOT TC; applicability to TC remains untested.
 module swap slurm slurm/24.05.0.b1
 cd /scratch/rzeng7/repos/PCN-with-Local-Recurrent-Processing
 mkdir -p logs/scheduler_slurm logs/slurm_jobs
@@ -530,7 +533,8 @@ service/run manifest is
 
 ## Active toggle non-idealities: FT and Level-3 evaluation
 
-This table is the active-only audit for the pinned commands below. “Same” means
+This table is the active-only audit for the current digital-head, cascode/1022
+pinned commands below. “Same as FT” means
 the same source, sampling granularity, and resampling lifetime as the FT
 column. A *forward* is one full-model batch forward; a *validation pass* or
 *trial* is one traversal of the evaluation dataset; a *spin/site* is one
@@ -538,28 +542,29 @@ column. A *forward* is one full-model batch forward; a *validation pass* or
 
 | Non-ideality | Fine-tuning | Final 45-corner Level-3 evaluation | Evaluation during FT |
 |---|---|---|---|
-| CiFAIR sensor noise | `MyNoiseCIFARDataset` generates noise when each image is read; a new realization is obtained on later reads. | Same. The data RNG is explicitly reseeded with `data_seed + trial`, producing reproducibility| Same as FT. |
-| Student-input quantization | Endpoint-inclusive 12-bit quantization after sensor noise: clamp each input element to `[0,1]`, round to one of 4096 codes. | Same. | Same. |
+| CiFAIR sensor noise | `MyNoiseCIFARDataset` generates noise when each image is read; a new realization is obtained on later reads. | Same as FT. The data RNG is explicitly reseeded with `data_seed + trial`, producing reproducibility. | Same as FT. |
+| Student-input quantization | Endpoint-inclusive 12-bit quantization after sensor noise: clamp each input element to `[0,1]`, round to one of 4096 codes. | Same as FT. | Same as FT. |
 | PC FF/FB weight quantization and scale quantization | Symmetric 5-bit QAT for every PC layer's FF and FB tensor (`q_hi=15`). One scale is computed per tensor and quantized with `WEIGHT_QUANT_FACTOR_BITS=1`; recomputed before each forward as weights change. | Load the baked 5-bit FF/FB weights and their saved per-tensor scales. Level 3 realizes every integer weight as up to 15 pulse slices. | Same as FT. |
-| Analog final classifier | One-shot physical FF MVM with the same 5-bit symmetric QAT, scale-factor quantization, nonlinear-coupler, spin-variation, current-noise, and fixed-timing controls as the physical FF path. The pinned classifier has no bias. | One pulse-expanded FF MVM using per-coupler corner curves and the trial's spin/noise/DTC realization; it is not spatially unrolled because it is already a dense MVM. | Dense Level-2 classifier with validation-pass hardware sampling lifetime. |
-| Measured ReLU | Fixed 0906 `tt_25_1.csv`, MC18 curve for every measured-activation module and every spin, for the entire FT job. Piecewise-linear interpolation. The V1 output offset is 0.600 V before coordinate scaling, and input/output are rail-clamped. Also support random_per_forward in training, with per_spin and per_layer granularity. | Uses the selected PVT corner's 0906 CSV. `per_spin` granularity. V0/V1/V2 subtract 0.588/0.600/0.612 V, respectively. | Same as FT. |
-| Nonlinear coupler R(V) | Exact empirical_with_replacement `coupler_full_range` conductance curves from the configured all-corner training bank for different layers, but sample w/o replacement within a layer. Per-tensor granularity. The pair is redrawn every training forward. | Exact empirical_with_replacement from the selected PVT corner. Per-coupler granularity. Both FF and FB are unrolled. | Per-tensor granularity sample from all-corner bank, fixed for the whole pass. |
-| Measured average pooling | Sample from `coupler_full_range` all-corner training bank. One empirical curve per output channel and pooling window, shared by all inputs in that window and all batch items; redrawn each training forward. This applies to the intermediate average pool and GAP. | Same per-window granularity, but curves come only from the selected PVT corner and stay fixed for the whole trial. Intermediate pooling and GAP have separate assignments. | Fresh assignments are drawn at the start of the validation pass and fixed for the whole pass. |
+| Digital final classifier | Signed 8-bit input ADC, signed 8-bit weights and 32-bit accumulator; no bias. Independent Gaussian noise with std 0.5 ADC LSB is added per batch item and pooled feature before ADC quantization, on every forward. No analog-head coupler, spin, current-noise or DTC model. | Same as FT; ADC noise remains 0.5 LSB, without corner-temperature scaling. | Same as FT. |
+| Measured ReLU | `1022_RELU_Voltage`, piecewise-linear, all activation sites including the final ReLU. Each forward samples one common PVT corner with nonlinear-R/pooling, then assigns one of its 100 curves per spin/site, shared across batch items and cycles; assignments redraw next forward. V0/V1/V2 outputs subtract 0.588/0.600/0.612 V before coordinate scaling; inputs/outputs are rail-clamped. | Per-spin curves from the selected PVT corner's 1022 CSV, fixed throughout the trial. The same V0/V1/V2 offsets apply. | Per-spin assignments redraw every validation forward from the full 4500-curve bank. Corner coupling is inactive; this is not one fixed assignment for the whole pass. |
+| Nonlinear coupler R(V) | Exact `coupler_low_volt_cascode` empirical conductance curves. Each forward samples a common corner; each layer draws distinct FF/FB curves without replacement from its 100 curves. One curve per FF/FB tensor, shared across spatial couplers and batch items; redraw next forward. | Empirical sampling with replacement from the selected corner, one curve per physical coupler, fixed for the trial. Both FF and FB convolutions are unrolled. | One FF/FB curve pair per layer from the full 4500-curve bank, fixed for the whole pass; no common corner restriction. |
+| Measured average pooling | From the same forward's selected cascode corner. One empirical curve per output channel and pooling window, shared by all inputs in that window and batch items; redraw every training forward. Applies to both intermediate average pools and GAP. | Same per-window granularity, from the selected corner and fixed for the trial. Different pooling sites have separate assignments. | Fresh assignments from the full all-corner cascode bank, fixed for the whole pass; no common corner restriction. |
 | Spin variation | Mean 1.0, standard deviation 0.10. Per-spin sampled and redrawn every training forward. | Uses the selected PVT corner's characterized mean and standard deviation. Per-spin sampled, but factors remain fixed for the whole trial and are redrawn next trial. | Per-spin sampled and fixed for the whole pass. |
 | Fast summing-current noise | ASD `0.6e-12 A/sqrt(Hz)`. Sampled a (B, C, H, W) noise tensor from Gaussian distribution per toggle y or z update step. | The selected corner's temperature rescales the ASD by `sqrt(T/298.15)`. Sampled a (B, C, H, W) noise tensor from Gaussian distribution per pulse slice. | Same as FT. |
 | Fast coupler-current noise | ASD `0.6e-12 A/sqrt(Hz)`. Sampled a (B, C, H, W) noise tensor per toggle y or z update step from a Gaussian distribution whose variance is derived from the sum of incoming quantized pulse levels. | Temperature-scaled as above. Sampled a (B, C, H, W) noise tensor per pulse slice from a Gaussian distribution whose variance is determined by the active physical couplers, including fractional DTC duty. | Same as FT. |
 | DTC fixed pulse-width PVT variation | Inactive in Level-2 FT. | Active. The selected PVT corner supplies pulse-width mean/std relative to the minimum pulse width. One fixed width sample is drawn per dense FF/FB kernel coefficient; spatially unrolled copies of that coefficient share it. It is fixed over the whole trial. Fixed leading-edge variation is configured as zero. | Same as FT. |
-| DTC edge jitter | Inactive in Level-2 FT. | Active with leading- and falling-edge std 0.005 in minimum-pulse-slice units. One sample per dense FF/FB kernel coefficient (shared by its spatial copies), redrawn for each y/z stage invocation. | Same. |
+| DTC edge jitter | Inactive in Level-2 FT. | Active with leading- and falling-edge std 0.005 in minimum-pulse-slice units. One sample per dense FF/FB kernel coefficient (shared by its spatial copies), redrawn for each y/z stage invocation. | Same as FT. |
 | Voltage-rail saturation | Every Level-2 toggle y/z stage update is clamped to `[-V_DD,+V_DD]`; measured-ReLU coordinates and output are also clamped. | Same rails, but y/z state is clamped after every pulse slice. | Same as FT. |
 
-The physical operating point common to these paths is `V_DD=0.5 V`, five
-toggle cycles, nominal `y_time=z_time=10 ns`, `R=50 kohm`, and `C=500 fF`.
+The physical operating point common to these paths is `V_DD=0.6 V`, five
+toggle cycles, nominal `y_time=z_time=10 ns`, `R=67 kohm`, `C=500 fF`,
+and `one_over_q=6`.
 Level 3 additionally resolves each 5-bit stage into 15 pulse slices. These are
 operating/model settings rather than extra rows of sampled non-ideality.
 
 Supported but inactive in this reference—and therefore deliberately excluded
-from the table—are slow summing/coupler offsets, generic/differential weight
-mismatch, output ENOB, and the legacy thermal
+from the table—are slow summing/coupler offsets, generic and quantization-level
+weight mismatch (`diff_mismatch`), spin-output ENOB, and the legacy thermal
 noise path. Gaussian curve synthesis is also inactive: the pinned evaluation
 requests empirical sampling with replacement.
 
@@ -592,10 +597,27 @@ in both stages by setting `WARMUP_PRETRAIN=5` and `WARMUP_FT=5`.
 # Reference architecture:
 #   C24->48->96, stage depths 4:5:4, pooling before each expansion.
 #   Final linear layer is digital with 0.5-LSB noise and no bias.
-#   Pretraining uses the fixed measured 0906 MC18 ReLU.
+#   Pretraining uses the fixed measured 1022 MC18 ReLU.
 #   FT samples one hardware corner per forward; nonlinear-R, measured pooling,
 #   and random-per-forward per-spin measured ReLUs all use that corner.
-#   All ReLUs, including the final ReLU, use measured 0906 curves.
+#   All ReLUs, including the final ReLU, use measured 1022 curves.
+#
+# CiFAIR-10 / 1022 ReLU recipe (2026-10-29; toggle only):
+#   When using MC_RELU_MONTE_CARLO_SOURCE=1022_RELU_Voltage, prefer the
+#   best-tested recipe: PRETRAIN_LEARNING_RATE=0.005 (300 PT epochs),
+#   FT_LEARNING_RATE=0.002, FT_NUM_EPOCHS=200,
+#   WARMUP_PRETRAIN=5, WARMUP_FT=5; retain the original SRRL loss weights.
+#   Sharp upper saturation is a suspected contributor to LR sensitivity,
+#   not a proven sole cause. This recommendation is specific to CiFAIR-10;
+#   it has not been validated for CiFAIR-100 or TC.
+#   Evidence: C24/48/96 analog-head toggle, coupler_full_range, VDD=0.5,
+#   one_over_q=5, fixed 10 ns, coupled sampling; last-checkpoint L3 eval,
+#   five trials/corner. FS_V0_T0 / FS_V2_T1 means:
+#     PT0.005 + FT0.005/140ep: 83.540% / 85.004%.
+#     PT0.005 + FT0.002/200ep: 84.644% / 86.324% (preferred).
+#     PT0.002 + FT0.002/200ep: 84.596% / 86.170%.
+#   PT last accuracy: 89.08% at LR0.005 versus 88.88% at LR0.002.
+#   The command below applies these overrides only to CiFAIR-10.
 #
 # Architecture alternatives:
 #
@@ -625,23 +647,29 @@ in both stages by setting `WARMUP_PRETRAIN=5` and `WARMUP_FT=5`.
 
 mkdir -p logs/scheduler_slurm
 
+for task in cifar100 cifar10
+do
+  run_tag="C${task#cifar}_C96L16_cc_1022_cascode_R67k_vdd0p6_q6_digital"
+  [[ "$task" == cifar10 ]] && run_tag+="_lrfix"
+
 (
   export TOGGLE_MODE=odexinit \
-         mode=ft_and_eval \
-         TASK=cifar100 \
+         mode=default \
+         TASK="$task" \
          IMG_TYPE=CiFAIR \
-         EXP_PREFIX=C100_C96L16_cc_randSpin \
-         PRETRAIN_SAVE_PATH=saved_ckpt_runs/C100_C96_454_16L_allReLU_digital_biasfalse_iq12_toggle_odexinit \
-         TEACHER_CKPT=./checkpoint/efficientnet_v2_l_cifar100_CiFAIR_OldNoTimm_MatchDistill.pth \
+         EXP_PREFIX="$run_tag" \
+         PRETRAIN_SAVE_PATH="saved_ckpt_runs/${run_tag}_iq12_toggle_odexinit" \
+         FT_OUTPUT_SAVE_PATH="saved_ckpt_runs/${run_tag}_iq12_toggle_odexinit" \
+         TEACHER_CKPT="./checkpoint/efficientnet_v2_l_${task}_CiFAIR_OldNoTimm_MatchDistill.pth" \
          ADAPT_PIL_TEACHER=false \
          DISTILL_METHOD=srrl \
          TIMM_RE_PROB=0.0 \
-         NONLINEAR_R_TABLE=coupler_full_range \
-         MC_RELU_MONTE_CARLO_SOURCE=0906_RELU_Voltage \
-         R_VAL=50e3 \
+         NONLINEAR_R_TABLE=coupler_low_volt_cascode \
+         MC_RELU_MONTE_CARLO_SOURCE=1022_RELU_Voltage \
+         R_VAL=67e3 \
          C_VAL=500e-15 \
-         V_DD=0.5 \
-         TOGGLE_ONE_OVER_Q=5 \
+         V_DD=0.6 \
+         TOGGLE_ONE_OVER_Q=6 \
          TOGGLE_TIMING_MODE=fixed \
          TOGGLE_Y_TIME=10e-9 \
          Z_OVER_Y_TIME=1 \
@@ -650,6 +678,7 @@ mkdir -p logs/scheduler_slurm
          CENTER_STUDENT_INPUT=false \
          ENABLE_MEASURED_POOLING=true \
          WEIGHT_QUANT_FACTOR_BITS=1 \
+         MISMATCH_LEVEL=0.0 \
          ENOB=none \
          UNITLESS_MEASURED_PULLBACK_MODE=direct \
          MEASURED_ACTIVATION_SCOPE=all \
@@ -663,26 +692,41 @@ mkdir -p logs/scheduler_slurm
          FINAL_HEAD_TYPE="digital" \
          FINAL_ADC_NOISE_LSB=0.5 \
          LINEAR_BIAS=false \
+         FINAL_EVAL_ONLY=true \
+         POST_FT_EVAL_CKPT=last \
          NUM_COMB_PER_NUM_LAYER=2 \
          COMB_SEL_SET=2
 
-  source ./launch_scripts/slurm_search_config.sh
-) > logs/scheduler_slurm/cifair100_C96L16_cc_randSpin.log 2>&1 < /dev/null &
+  if [[ "$task" == cifar10 ]]; then
+    export PRETRAIN_LEARNING_RATE=0.005 WARMUP_PRETRAIN=5 \
+           FT_LEARNING_RATE=0.002 FT_NUM_EPOCHS=200 WARMUP_FT=5
+  else
+    export PRETRAIN_LEARNING_RATE=0.01 WARMUP_PRETRAIN=0 \
+           FT_LEARNING_RATE=0.005 FT_NUM_EPOCHS=140 WARMUP_FT=0
+  fi
 
-echo "C96L16 corner-coupled randSpin scheduler PID: $!"
+  source ./launch_scripts/slurm_search_config.sh
+) > "logs/scheduler_slurm/${run_tag}.log" 2>&1 < /dev/null &
+
+done
 ```
 
 `UNITLESS_MEASURED_PULLBACK_MODE=direct` automatically enables measured
 activation during pretraining; no separate `ENABLE_PRETRAIN_MEASURED_ACTIVATION` export is needed.
-Pretraining selects fixed `0906_RELU_Voltage` MC18. During FT, every forward
+Pretraining selects fixed `1022_RELU_Voltage` MC18. `mode=default` runs PT → FT →
+two-corner evaluation; `FINAL_EVAL_ONLY=true` selects last PT for FT, and the
+post-FT evaluation uses last FT. The separate MC45 command below uses the same
+last FT checkpoints. During FT, every forward
 samples one corner shared by nonlinear-R, measured pooling, and measured ReLU;
-the ReLU then assigns curves from that corner per spin. Training-time validation
-uses the same random-per-forward corner-coupled mechanism.
+the ReLU then assigns curves from that corner per spin. During FT validation,
+corner coupling is inactive: nonlinear-R/pooling assignments span the all-corner
+banks and remain fixed for the pass, while per-spin ReLU assignments redraw
+from the full activation bank on every validation forward.
 
 Classifier head type also affects pretraining: with this fixed timing, analog
-pretraining applies a head gain of `T_y/(RC)=0.4`, while digital pretraining does
+pretraining applies a head gain of `T_y/(RC)≈0.2985`, while digital pretraining does
 not. Reusing an analog-pretrained checkpoint for digital FT loads its weights
-correctly but introduces a `2.5x` classifier-logit scale change at the FT boundary.
+correctly but introduces a `3.35x` classifier-logit scale change at the FT boundary.
 
 The automatic post-FT evaluation pins two complementary references with 5 trials
 each: FS_V0_T0 as the adverse corner and FS_V2_T1 as the average corner. Reporting
@@ -725,41 +769,50 @@ assigning a population-level effect size.
 ## Main-model 45-corner SLURM evaluation
 
 The pinned evaluation checkpoint is the **last** checkpoint of the
-C24→48→96, 4:5:4 `randSpin` model. It has a digital final classifier with
+C24→48→96, 4:5:4 cascode + 1022 model on each dataset. It has a digital final classifier with
 0.5-LSB noise, no classifier bias, and all ReLUs measured, including the final
 ReLU. These settings are restored from checkpoint metadata when no overrides
 are exported; no extra head/activation arguments are needed.
 
-The physical evaluation configuration is unchanged. The evaluator reconstructs
-the architecture from `MODEL_NAME`; only `MODEL_NAME`, `MODEL_DIR`, output root,
-and scheduler-log filename change when the reference model changes. Verify
+Relative to the former full-range + 0906 pin, the hardware changes are the two
+banks, nominal R=67 kΩ, VDD=0.6 V, and one_over_q=6; the remaining evaluation
+controls are unchanged. The evaluator reconstructs the architecture from
+`MODEL_NAME`. Verify
 `MODEL_DIR` against the path printed by training because identical model names
 do not imply identical checkpoints. `UNITLESS_MEASURED_PULLBACK_MODE` is a
 pretraining-only transformation and must not be added here.
 
 ```bash
-MODEL_NAME=TIMMQAT5bNoneaNT0p0mulTIMMPCNetNoBatchNorm_PCConvReLU6_0.0eps_ToggleODEXInitFFFB_dopri5Solver_1.75TEnd_0.0001Tol_0.001WD_128BS_0.01LR_C100_3K1S96C_0.25Dropout_16Layers4l5l4_2Pool_srrlDistill_a0p3_t2p0_CiFAIR_1REP
-
 mkdir -p logs/scheduler_slurm
+
+for task in cifar100 cifar10
+do
+  if [[ "$task" == cifar100 ]]; then
+    run_tag=C100_C96L16_cc_1022_cascode_R67k_vdd0p6_q6_digital
+    model_name=TIMMQAT5bNoneaNT0p0mulTIMMPCNetNoBatchNorm_PCConvReLU6_0.0eps_ToggleODEXInitFFFB_dopri5Solver_1.75TEnd_0.0001Tol_0.001WD_128BS_0.01LR_C100_3K1S96C_0.25Dropout_16Layers4l5l4_2Pool_srrlDistill_a0p3_t2p0_CiFAIR_1REP
+  else
+    run_tag=C10_C96L16_cc_1022_cascode_R67k_vdd0p6_q6_digital_lrfix
+    model_name=TIMMQAT5bNoneaNT0p0mulTIMMPCNetNoBatchNorm_PCConvReLU6_0.0eps_ToggleODEXInitFFFB_dopri5Solver_1.75TEnd_0.0001Tol_0.001WD_128BS_0.005LR_3K1S96C_0.25Dropout_16Layers4l5l4_2Pool_srrlDistill_a0p3_t2p0_CiFAIR_1REP
+  fi
 
 (
   export SBATCH_TIMELIMIT=12:00:00 \
          N_TRIALS=10 \
          N_SERVERS=4 \
-         OUTPUT_ROOT=results/C100_C96L16_cc_randSpin_last_default45 \
-         MODEL_NAME="${MODEL_NAME}" \
-         MODEL_DIR=saved_ckpt_runs/C100_C96L16_cc_randSpin_iq12_toggle_odexinit \
+         OUTPUT_ROOT="results/${run_tag}_mc45_last_10trials" \
+         MODEL_NAME="$model_name" \
+         MODEL_DIR="saved_ckpt_runs/${run_tag}_iq12_toggle_odexinit" \
          CKPT=last \
          WEIGHT_QUANT_FACTOR_BITS=1 \
          FULL_45_CORNER_C=500e-15 \
-         MC_COUPLER_NONLINEAR_VARIATION_SOURCE=coupler_full_range \
+         MC_COUPLER_NONLINEAR_VARIATION_SOURCE=coupler_low_volt_cascode \
          MC_COUPLER_NONLINEAR_VARIATION_QUANTITY=conductance \
-         MC_COUPLER_NOMINAL_R=50e3 \
+         MC_COUPLER_NOMINAL_R=67e3 \
          NONLINEAR_R_CURVE_SAMPLING=empirical_with_replacement \
-         MC_RELU_MONTE_CARLO_SOURCE=0906_RELU_Voltage \
+         MC_RELU_MONTE_CARLO_SOURCE=1022_RELU_Voltage \
          ACTIVATION_CURVE_SHARING=per_spin \
-         V_DD=0.5 \
-         ONE_OVER_Q=5 \
+         V_DD=0.6 \
+         ONE_OVER_Q=6 \
          TOGGLE_TIMING_MODE=fixed \
          TOGGLE_Y_TIME=10e-9 \
          Z_OVER_Y_TIME=1 \
@@ -768,9 +821,9 @@ mkdir -p logs/scheduler_slurm
          ENABLE_MEASURED_POOLING=true \
          ENOB=none
   source ./launch_scripts/slurm_run_mc45_toggle_ablation.sh
-) > logs/scheduler_slurm/slurm_mc45_C100_C96L16_cc_randSpin_last.log 2>&1 < /dev/null &
+) > "logs/scheduler_slurm/slurm_mc45_${run_tag}_last.log" 2>&1 < /dev/null &
 
-echo "randSpin last-checkpoint MC45 scheduler PID: $!"
+done
 ```
 
 Optional total summing-current limits: add this export inside the subshell
@@ -807,22 +860,22 @@ mkdir -p logs/local_runs
 
 (
   export MODEL_NAME=TIMMQAT5bNoneaNT0p0mulTIMMPCNetNoBatchNorm_PCConvReLU6_0.0eps_ToggleODEXInitFFFB_dopri5Solver_1.75TEnd_0.0001Tol_0.001WD_128BS_0.01LR_C100_3K1S96C_0.25Dropout_16Layers4l5l4_2Pool_srrlDistill_a0p3_t2p0_CiFAIR_1REP \
-         MODEL_DIR=saved_ckpt_runs/C100_C96L16_cc_randSpin_iq12_toggle_odexinit \
+         MODEL_DIR=saved_ckpt_runs/C100_C96L16_cc_1022_cascode_R67k_vdd0p6_q6_digital_iq12_toggle_odexinit \
          CKPT=last \
          N_TRIALS=10 \
          BASE_SEED=20260723 \
          CORNER_IDS="FS_V0_T0 FS_V2_T1" \
-         OUTPUT_DIR=results/C100_C96L16_cc_randSpin_last_FS_V0_T0_FS_V2_T1 \
+         OUTPUT_DIR=results/C100_C96L16_cc_1022_cascode_R67k_vdd0p6_q6_digital_last_FS_V0_T0_FS_V2_T1 \
          WEIGHT_QUANT_FACTOR_BITS=1 \
          FULL_45_CORNER_C=500e-15 \
-         MC_COUPLER_NONLINEAR_VARIATION_SOURCE=coupler_full_range \
+         MC_COUPLER_NONLINEAR_VARIATION_SOURCE=coupler_low_volt_cascode \
          MC_COUPLER_NONLINEAR_VARIATION_QUANTITY=conductance \
-         MC_COUPLER_NOMINAL_R=50e3 \
+         MC_COUPLER_NOMINAL_R=67e3 \
          NONLINEAR_R_CURVE_SAMPLING=empirical_with_replacement \
-         MC_RELU_MONTE_CARLO_SOURCE=0906_RELU_Voltage \
+         MC_RELU_MONTE_CARLO_SOURCE=1022_RELU_Voltage \
          ACTIVATION_CURVE_SHARING=per_spin \
-         V_DD=0.5 \
-         ONE_OVER_Q=5 \
+         V_DD=0.6 \
+         ONE_OVER_Q=6 \
          TOGGLE_TIMING_MODE=fixed \
          TOGGLE_Y_TIME=10e-9 \
          Z_OVER_Y_TIME=1 \
@@ -834,7 +887,7 @@ mkdir -p logs/local_runs
          DATALOADER_NUM_WORKERS=2
 
   nohup bash ./launch_scripts/run_mc45_toggle_ablation.sh
-) > logs/local_runs/C100_C96L16_cc_randSpin_last_FS_V0_T0_FS_V2_T1.log 2>&1 < /dev/null &
+) > logs/local_runs/C100_C96L16_cc_1022_cascode_R67k_vdd0p6_q6_digital_last_FS_V0_T0_FS_V2_T1.log 2>&1 < /dev/null &
 
 echo "Evaluation PID: $!"
 ```
@@ -928,8 +981,8 @@ Validation on 2026-10-23, RTX 4090:
 | CPU fallback; unsupported projection/dtype/gradient-bearing-constant fallbacks; TC/CNN shared callers | Passed regression tests |
 | Relevant regression suite | 55 passed, including CUDA tests |
 
-The current pinned `mode=ft_and_eval` command explicitly selects the following
-pretraining root. Its `CiFAIR_1REP` best checkpoint is available locally:
+The historical full-range + 0906 `mode=ft_and_eval` benchmark used the following
+pretraining root, not the current cascode pin. Its `CiFAIR_1REP` best checkpoint is available locally:
 
 ```text
 saved_ckpt_runs/C100_C96_454_16L_allReLU_digital_biasfalse_iq12_toggle_odexinit/
@@ -937,11 +990,11 @@ saved_ckpt_runs/C100_C96_454_16L_allReLU_digital_biasfalse_iq12_toggle_odexinit/
   <same_model_name>_best_ckpt.pth
 ```
 
-Provenance: pinned `PRETRAIN_SAVE_PATH` → `slurm_search_config.sh` →
+Historical provenance: `PRETRAIN_SAVE_PATH` → `slurm_search_config.sh` →
 `run_kdcrd_then_ft.sbatch` → `finetune_one_combo_model` loads its **best**
 checkpoint (`FINAL_EVAL_ONLY` is not set). This is the job-2090063 pretrained
-source, not a QAT checkpoint. The operator diagnostic now resolves the source
-from this pinned command instead of hardcoding an obsolete run root.
+source, not a QAT checkpoint. These recorded benchmark results do not establish
+parity or speed for the newly pinned cascode checkpoints.
 
 Existing complete-model checks (not rerun for the top-N fixes) are recorded in
 `results/toggle_input_correction_fusion/guard_removed_20261024/summary.md`.

@@ -64,5 +64,24 @@ def test_top_n_diagnostic_rejects_invalid_selections(flag,value,monkeypatch):
 
 
 def test_toggle_operator_diagnostic_uses_current_pinned_pretrain_root():
-    from diagnostic_scripts.check_toggle_input_correction import pinned_pretrain_root
-    assert pinned_pretrain_root().name=='C100_C96_454_16L_allReLU_digital_biasfalse_iq12_toggle_odexinit'
+    from diagnostic_scripts.check_toggle_input_correction import pinned_pretrain_root, pinned_toggle_settings
+    for task, suffix in (('cifar100',''),('cifar10','_lrfix')):
+        expected=f'C{task[5:]}_C96L16_cc_1022_cascode_R67k_vdd0p6_q6_digital{suffix}_iq12_toggle_odexinit'
+        assert pinned_pretrain_root(task).name==expected
+        pinned=pinned_toggle_settings(task)
+        assert pinned['NONLINEAR_R_TABLE']=='coupler_low_volt_cascode'
+        assert float(pinned['R_VAL'])==67e3 and float(pinned['V_DD'])==.6
+        assert pinned['FINAL_EVAL_ONLY']=='true' and pinned['mode']=='default'
+
+
+def test_toggle_pin_reader_retains_literal_paths_and_never_executes_shell(tmp_path,monkeypatch):
+    from diagnostic_scripts import check_toggle_input_correction as diagnostic
+    header='## Main-model SLURM training:\n'
+    monkeypatch.setattr(diagnostic.Path,'read_text',lambda self:header+'PRETRAIN_SAVE_PATH=saved_ckpt_runs/legacy\n')
+    assert diagnostic.pinned_pretrain_root().name=='legacy'
+    for value in ('saved_ckpt_runs/${unknown}',f'"$(touch {tmp_path}/must_not_exist)"'):
+        monkeypatch.setattr(diagnostic.Path,'read_text',lambda self,value=value:
+                            header+'PRETRAIN_SAVE_PATH='+value+'\n')
+        with pytest.raises(ValueError,match='Unsupported pinned variable or shell substitution'):
+            diagnostic.pinned_pretrain_root()
+    assert not (tmp_path/'must_not_exist').exists()

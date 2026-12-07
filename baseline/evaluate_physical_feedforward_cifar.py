@@ -94,6 +94,8 @@ def parse_args():
     p = argparse.ArgumentParser()
     from final_linear import add_final_head_args
     add_final_head_args(p)
+    from wta import add_wta_args
+    add_wta_args(p)
     p.add_argument('--measured_activation_scope', choices=('all', 'pc_only'),
                    default=os.environ.get('MEASURED_ACTIVATION_SCOPE') or None)
     p.add_argument("--model_name", required=True)
@@ -214,17 +216,25 @@ def parse_args():
 
 
 @torch.no_grad()
-def evaluate(model, loader, device, max_eval_batches=0):
+def evaluate(model, loader, device, max_eval_batches=0, wta=None):
     total = correct = 0
     progress = tqdm(loader)
     for batch_index, (inputs, targets) in enumerate(progress):
         inputs = inputs.to(device)
         targets = targets.to(device)
-        correct += model(inputs).argmax(1).eq(targets).sum().item()
+        if wta is None:
+            predicted = model(inputs).argmax(1)
+        else:
+            output, result = wta.forward(model, inputs)
+            predicted = result.predicted
+            wta.record(result, targets, output)
+        correct += predicted.eq(targets).sum().item()
         total += targets.numel()
         progress.set_description("acc={:.4f}%".format(100 * correct / total))
         if max_eval_batches > 0 and batch_index + 1 >= max_eval_batches:
             break
+    if wta is not None:
+        wta.report()
     return 100 * correct / total
 
 
@@ -250,6 +260,11 @@ def configure_selection_hardware_sampling(model, args):
 
 
 def evaluate_once(args):
+    if getattr(args, 'enable_wta', False):
+        from wta import WTAConfig, resolve_evaluation_corner
+        config = WTAConfig(**{k: getattr(args, 'wta_'+k, v) for k,v in vars(WTAConfig()).items()})
+        if config.mode == 'nonideal':
+            resolve_evaluation_corner(args)
     if args.selection_training_hardware and (
             args.evaluation_split != 'train' or args.physical_level != 2 or
             args.use_expanded_weights or args.bn_recalibrate or args.tc_feedforward):
@@ -502,7 +517,13 @@ def evaluate_once(args):
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(args.data_seed)
     try:
-        accuracy = evaluate(model, loader, device, args.max_eval_batches)
+        from wta import make_wta
+        wta = make_wta(model, args)
+        if wta is None:
+            # Existing diagnostics replace evaluate with a four-argument probe.
+            accuracy = evaluate(model, loader, device, args.max_eval_batches)
+        else:
+            accuracy = evaluate(model, loader, device, args.max_eval_batches, wta=wta)
         if args.tc_feedforward:
             import json
             ref = next(model.parameters())
@@ -535,6 +556,8 @@ def trial_args(args, trial_index):
         value = getattr(current, name)
         if value is not None:
             setattr(current, name, int(value) + trial_index)
+    if getattr(args, 'enable_wta', False):
+        current.wta_seed = getattr(args, 'wta_seed', 0) + trial_index
     if args.activation_mc_curve_indices is not None:
         current.activation_corner = "MC{}".format(
             args.activation_mc_curve_indices[trial_index] + 1)

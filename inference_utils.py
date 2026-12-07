@@ -229,7 +229,7 @@ def get_calib_loader(bs=128, n_samples=None, img_type="rgb", task="cifar10"):
     return calib_dataloader
 
 
-def test_once(net, test_dataloader=None, device='cpu', model_name=None, img_type="rgb", task="cifar10"):
+def test_once(net, test_dataloader=None, device='cpu', model_name=None, img_type="rgb", task="cifar10", wta=None):
     net = net.to(device)
     net.eval()
     if test_dataloader is None:
@@ -238,13 +238,22 @@ def test_once(net, test_dataloader=None, device='cpu', model_name=None, img_type
     for batch_idx, (inputs, targets) in tqdm(enumerate(test_dataloader), total=len(test_dataloader), disable=True):
         inputs, targets = inputs.to(device), targets.to(device)
         with torch.no_grad():
-            output_tensor = net(inputs)
-        _, predicted = torch.max(output_tensor, 1)
+            if wta is None:
+                output_tensor = net(inputs)
+            else:
+                output_tensor, wta_result = wta.forward(net, inputs)
+        if wta is None:
+            _, predicted = torch.max(output_tensor, 1)
+        else:
+            predicted = wta_result.predicted
+            wta.record(wta_result, targets, output_tensor)
         _total += targets.size(0)
         _correct += (predicted == targets).sum().item()
     # Calculate the accuracy
     _acc = 100 * _correct / _total
     logging.warning("model_name: {}, Accuracy: {}".format(model_name, _acc))
+    if wta is not None:
+        wta.report()
 
 def collect_init_args(module_class):
     all_args = set()

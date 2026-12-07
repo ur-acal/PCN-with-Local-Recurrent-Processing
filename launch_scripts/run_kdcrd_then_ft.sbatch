@@ -298,6 +298,11 @@ else
 fi
 FT_LEARNING_RATE="${FT_LEARNING_RATE:-0.005}"
 PRETRAIN_LEARNING_RATE="${PRETRAIN_LEARNING_RATE:-0.01}"
+PRETRAIN_NUM_EPOCHS="${PRETRAIN_NUM_EPOCHS:-300}"
+if [[ ! "${PRETRAIN_NUM_EPOCHS}" =~ ^[1-9][0-9]*$ ]]; then
+  printf '%s\n' 'PRETRAIN_NUM_EPOCHS must be a positive integer.' >&2
+  exit 2
+fi
 FT_NUM_EPOCHS="${FT_NUM_EPOCHS:-140}"
 TIMM_RE_PROB="${TIMM_RE_PROB:-0.0}"
 REVIEWKD_WEIGHT="${REVIEWKD_WEIGHT:-1.0}"
@@ -500,7 +505,7 @@ run_one_combo () {
     "${VALIDATION_ARGS[@]}" \
     --num_classes   "${N_CLASSES}" \
     --linear_bias   "${LINEAR_BIAS}" \
-    --num_epochs    300 \
+    --num_epochs    "${PRETRAIN_NUM_EPOCHS}" \
     --eval_every    5 \
     --final_eval_only "${FINAL_EVAL_ONLY}" \
     --health_check_epochs "${PRETRAIN_HEALTH_CHECK_EPOCHS:-30,75}" \
@@ -944,7 +949,8 @@ for comb in "${COMBS[@]}"; do
       --inp "$inp_str" --out "$out_str" --pool "$pool_str" \
       --stride "${STRIDE[*]}" --kernel "${KERNEL[*]}" \
       --task "$TASK" --img_type "$IMG_TYPE" --block "$TRAIN_ODE_BLOCK" --pcn "$PCN" \
-      --bits "$INPUT_QUANT_BITS" --center "$CENTER_STUDENT_INPUT" --selection "$selection")" || exit 2
+      --bits "$INPUT_QUANT_BITS" --center "$CENTER_STUDENT_INPUT" --selection "$selection" \
+      --num_epochs "$PRETRAIN_NUM_EPOCHS")" || exit 2
   else
     mn="$(extract_model_name "${train_log}")"
   fi
@@ -1032,7 +1038,7 @@ for i in "${!COMB_TAGS[@]}"; do
 
   if [[ -n "$post" ]]; then
     post_log="${EVAL_BASE}/${comb_tag}/post_ft/${post}_method_${METHOD}_tol_${TOL}/job.log"
-    printf '---------- %s (post-finetune) ----------\n' "$post" >>"${MASTER_LOG}"
+    printf -- '---------- %s (post-finetune) ----------\n' "$post" >>"${MASTER_LOG}"
     if [[ -f "$post_log" ]]; then
       cat "$post_log" >> "${MASTER_LOG}"
     else

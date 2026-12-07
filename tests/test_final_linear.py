@@ -186,6 +186,69 @@ def test_production_feedforward_forward(kind, tc):
     assert torch.isfinite(model.fc.weight.grad).all()
 
 
+@pytest.mark.parametrize('family', ['toggle', 'tc1', 'tc2'])
+@pytest.mark.parametrize('wta_mode', ['ideal', 'nonideal'])
+def test_wta_on_production_pcn_preserves_checkpoint_and_raw_output(tmp_path, family, wta_mode):
+    from wta import AnalogHeadWTA, WTAConfig
+    from test_toggle_physical_head import base_model, physical
+    from test_tc_physical_head import build_tc
+    from inference_utils import load_and_prepare_model
+    from pc_conv import PCConvReLU6
+    from pc_model import PCNetNoBatchNorm
+    model = base_model(measured_activation_scope='all')
+    select_model_head(model, 'analog')
+    if family == 'toggle':
+        model, _ = physical(model, measured=True)
+    else:
+        model, _ = build_tc(int(family[-1]), model=model, scope='all', hardware=False)
+    model.eval()
+    path = tmp_path/'existing_full_param_last_ckpt.pth'
+    torch.save(dict(net=model.state_dict(), init_args=model.init_args,
+                    net_type='PCNetNoBatchNorm'), path)
+    loaded = load_and_prepare_model(str(path), 'cpu', model_struct=PCNetNoBatchNorm,
+                                   pc_conv_layer=PCConvReLU6, fuse_bn=False, noise_level=0)
+    assert loaded.final_head_type == 'analog'  # existing metadata needs no WTA field
+    loaded.device = torch.device('cpu')
+    if family == 'toggle':
+        model, _ = physical(loaded, measured=True)
+    else:
+        model, _ = build_tc(int(family[-1]), model=loaded, scope='all', hardware=False)
+    model.eval()
+    before = copy.deepcopy(model.state_dict())
+    x = torch.rand(2, 3, 4, 4)
+    with torch.no_grad():
+        raw = model(x)
+    actual, result = AnalogHeadWTA(model,WTAConfig(mode=wta_mode),corner='FS_V0_T0').forward(model, x)
+    torch.testing.assert_close(raw, actual, rtol=0, atol=0)
+    assert result.predicted.shape == (2,)
+    for key, value in before.items():
+        torch.testing.assert_close(value, model.state_dict()[key], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize('tc', [False, True])
+@pytest.mark.parametrize('wta_mode', ['ideal', 'nonideal'])
+def test_wta_on_production_feedforward_head(tc, wta_mode):
+    from wta import AnalogHeadWTA, WTAConfig
+    from baseline.cifar_resnet import WideResNetCIFAR
+    args = SimpleNamespace(v_dd=.1, one_over_q=1, R=1e4, C=49e-15, w_bits=5,
+                           weight_quant_factor_bits=None, tc_feedforward=tc,
+                           toggle_timing_mode='derived', toggle_y_time=5e-9)
+    model = WideResNetCIFAR(depth=10, widen_factor=1, num_classes=7, in_chans=3,
+                           use_batchnorm=False, avgpool_downsample_shortcut=True)
+    select_model_head(model, 'analog')
+    convert_wide_resnet_to_physical(model, physical=True, qat=True,
+        R=args.R, C=args.C, v_dd=args.v_dd, one_over_q=1, w_bits=5,
+        tc_options=dict(one_shot_conv=True) if tc else None)
+    configure_feedforward_head(model, args)
+    model.eval()
+    x = torch.rand(2, 3, 8, 8)
+    with torch.no_grad():
+        expected = model(x)
+    actual, result = AnalogHeadWTA(model,WTAConfig(mode=wta_mode),corner='FS_V0_T0').forward(model, x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert result.predicted.shape == (2,) and result.state.shape == (2, 8)
+
+
 def test_cli_options_are_effective():
     parser=ArgumentParser()
     add_final_head_args(parser)

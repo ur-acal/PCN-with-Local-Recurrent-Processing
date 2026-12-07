@@ -1,8 +1,10 @@
 """Regression checks for evaluator coordinates and diagnostic queue failures."""
 import ast
+import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -129,6 +131,67 @@ printf '%s\\n' "$q" > "${OUTPUT_ROOT}/finished_${q}"
                 self.assertEqual('ALL COMPLETE' in result.stdout, not bool(failing))
                 for q in ('1', '3'):
                     self.assertTrue((root / f'outputs/finished_{q}').exists())
+
+
+class DiagnosticReportingRegressions(unittest.TestCase):
+    def test_activation_hook_reports_zero_and_nonzero_gradient_energy(self):
+        import torch
+        with patch.object(sys, "path", [str(ROOT / "diagnostic_scripts"), *sys.path]):
+            from probe_srrl_curve_gradients import GradientProbe, PiecewiseLinearActivation
+        for incoming in (torch.zeros(4), torch.tensor([1., -2., 0., 3.])):
+            with self.subTest(incoming=incoming.tolist()):
+                refs = {family: PiecewiseLinearActivation(
+                    str(ROOT / "hardware_data/mc_45_corners" / f"{family}_RELU_Voltage/tt_25_1.csv"),
+                    v_dd=.5, corner="MC18", normalize_positive_endpoint=False,
+                    fuse_measured_activation=False) for family in ("0906", "1022")}
+                for activation in refs.values():
+                    activation.set_coordinate_pullback_scale(.1)
+                model = torch.nn.Module()
+                model.final_activation = refs["0906"]
+                probe = GradientProbe(model, refs)
+                x = torch.tensor([-.1, .1, 1., 5.], requires_grad=True)
+                model.final_activation(x).backward(incoming)
+                raw = probe.stats["final_activation"].tolist()
+                row = probe.finish()["final_activation"]
+                self.assertEqual(row["incoming_gradient_energy"], incoming.square().sum().item())
+                self.assertEqual(row["transmitted_energy_0906"], raw[1])
+                self.assertEqual(row["transmitted_energy_1022"], raw[2])
+                normalized = dict(rms_gain_0906=(raw[1], True), rms_gain_1022=(raw[2], True),
+                    negative_input_gradient_energy_fraction=(raw[3], False),
+                    upper_input_gradient_energy_fraction=(raw[4], False),
+                    gradient_energy_on_near_zero_slope_0906=(raw[8], False),
+                    gradient_energy_on_near_zero_slope_1022=(raw[9], False))
+                for key, (numerator, rms) in normalized.items():
+                    if raw[0] == 0:
+                        self.assertIsNone(row[key])
+                    else:
+                        self.assertAlmostEqual(row[key], (numerator / raw[0]) ** (.5 if rms else 1))
+                for family, count in (("0906", raw[6]), ("1022", raw[7])):
+                    self.assertEqual(row[f"near_zero_slope_fraction_{family}"], count / raw[5])
+                self.assertFalse(model.final_activation._forward_hooks)
+                json.dumps(row, allow_nan=False)
+
+    def test_collapsed_feature_geometry_is_json_serializable(self):
+        import torch
+        with patch.object(sys, "path", [str(ROOT / "diagnostic_scripts"), *sys.path]):
+            from probe_srrl_feature_geometry import geometry
+        for value in (0., 1., -1.):
+            with self.subTest(value=value):
+                row = geometry(torch.full((8, 4), value))
+                self.assertEqual(row, dict(dimensions=4, variance=0., participation_rank=0.,
+                    entropy_rank=0., leading_variance_fraction=None,
+                    negative_fraction=float(value < 0)))
+                json.dumps(row, allow_nan=False)
+
+    def test_noncollapsed_feature_geometry_is_unchanged(self):
+        import torch
+        with patch.object(sys, "path", [str(ROOT / "diagnostic_scripts"), *sys.path]):
+            from probe_srrl_feature_geometry import geometry
+        row = geometry(torch.tensor([[-1., -1.], [-1., 1.], [1., -1.], [1., 1.]]))
+        for key, expected in dict(dimensions=2, variance=2., participation_rank=2.,
+                                  entropy_rank=2., leading_variance_fraction=.5,
+                                  negative_fraction=.5).items():
+            self.assertAlmostEqual(row[key], expected)
 
 
 if __name__ == '__main__':

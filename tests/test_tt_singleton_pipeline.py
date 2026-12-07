@@ -11,6 +11,93 @@ from unittest.mock import patch
 
 
 class SelectionTests(unittest.TestCase):
+    def test_preflight_pcn_output_inherits_source_preprocessing(self):
+        from types import SimpleNamespace
+        from diagnostic_scripts import verify_tt_singleton_launch as preflight
+        cases = [
+            ("source_iq12", None, False, "output", "output_iq12"),
+            ("source_iq12", 8, False, "output", "output_iq8"),
+            ("source", None, False, "output", "output"),
+            ("source_iq12", 12, False, "output_iq12", "output_iq12"),
+            ("source_iq12_ctr", None, False, "output", "output_iq12"),
+            ("source_iq12_ctr", None, None, "output", "output_iq12_ctr"),
+        ]
+        namespace = {"_constr_model_name": lambda args, rep: "qat_model"}
+        with patch.dict(os.environ, {"FT_CKPT_SELECTION": "last"}):
+            for source, bits, center, output, expected in cases:
+                with self.subTest(source=source, bits=bits, center=center, output=output):
+                    args = SimpleNamespace(save_path=source, model_name="pretrain",
+                        input_quant_bits=bits, center_student_input=center,
+                        output_save_path=output, final_eval_only=True, validation_mode=False)
+                    path = preflight.expected_ft_checkpoint("train_ode_cifar.py", namespace, args)
+                    self.assertEqual(path, Path(expected) / "qat_model/qat_model_last_ckpt.pth")
+
+    def test_preflight_validates_requested_trials_and_child_forwarding(self):
+        from diagnostic_scripts import verify_tt_singleton_launch as preflight
+        for script in ("scripts/run_toggle_nonideality_ablation.py",
+                       "scripts/run_feedforward_mc45_ablation.py"):
+            for trials, corners, fusion in ((1, None, True), (10, None, True),
+                                           (10, ["FS_V0_T0", "FS_V2_T1"], False)):
+                with self.subTest(script=script, trials=trials, corners=corners, fusion=fusion):
+                    argv = ["--n_trials", str(trials), "--activation_curve_sharing", "per_spin",
+                            "--fuse_measured_activation", str(fusion).lower()]
+                    if script.endswith("run_feedforward_mc45_ablation.py"):
+                        argv += ["--model_name", "resnet110_cifar", "--checkpoint", "unused"]
+                    if corners:
+                        argv += ["--corner_ids", *corners]
+                    namespace, args = preflight.parse(script, argv)
+                    with patch.dict(os.environ, {"N_TRIALS": str(trials),
+                             "FUSE_MEASURED_ACTIVATION": str(fusion).lower(),
+                             "COUPLER_FAMILY": "coupler_monte_v2"}):
+                        self.assertEqual(preflight.check_evaluation(script, namespace, args),
+                                         len(corners) if corners else 45)
+                        args.n_trials = 0
+                        with self.assertRaises(AssertionError):
+                            preflight.check_evaluation(script, namespace, args)
+
+    def test_analog_head_inherits_noise_and_spin_switches(self):
+        import torch
+        from final_linear import AnalogLinear
+        from physical_feedforward import AveragedPhysicalBasicBlock
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                template = AveragedPhysicalBasicBlock(
+                    torch.nn.Conv2d(4, 3, 1, bias=False), physical=True,
+                    enable_spin_variation=enabled, enable_summing_current_noise=enabled,
+                    enable_coupler_noise=enabled)
+                head = AnalogLinear(4, 3, bias=False)
+                head.configure(template=template, physical=True, q=.1, v_dd=.6,
+                               timing='fixed', base_time=50e-9, R=67e3, C=500e-15)
+                circuit = head._build_circuit(torch.zeros(2, 4))
+                self.assertEqual(circuit.enable_spin_variation, enabled)
+                self.assertEqual(circuit.enable_summing_current_noise, enabled)
+                self.assertEqual(circuit.enable_coupler_noise, enabled)
+
+    def test_preflight_honors_configured_full_ft_epochs(self):
+        from types import SimpleNamespace
+        from diagnostic_scripts import verify_tt_singleton_launch as preflight
+        with tempfile.TemporaryDirectory() as directory:
+            bank = Path(directory) / 'curve.csv'
+            bank.write_text('V,G\n-.6,.00002\n.6,.00002\n')
+            args = SimpleNamespace(
+                nonlinear_R_table=str(bank), fuse_measured_activation=True,
+                enable_measured_activation=True, enable_measured_pooling=True,
+                activation_curve_path=str(bank), teacher_ckpt=str(bank),
+                activation_corner='TT', v_dd=.6, num_epochs=200,
+                save_path='source', ckpt='last', toggle_timing_mode='fixed', one_over_q=6)
+            env = dict(FT_NUM_EPOCHS='200', PRETRAIN_CKPT_SELECTION='last',
+                       MODEL_NAME_OVERRIDE='pretrained', TOGGLE_TIMING_MODE='fixed',
+                       TOGGLE_ONE_OVER_Q='6')
+            with patch.dict(os.environ, env), \
+                 patch.object(preflight.shutil, 'which', return_value='scangen'), \
+                 patch('measured_activation.PiecewiseLinearActivation', return_value=lambda x: x), \
+                 patch.object(preflight, 'readable_checkpoint', return_value='source') as load:
+                self.assertEqual(preflight.check_training('train_ode_cifar.py', {}, args), 'source')
+                self.assertEqual(str(load.call_args.args[0]), 'source/pretrained/pretrained_last_ckpt.pth')
+                args.num_epochs = 50
+                with self.assertRaises(AssertionError):
+                    preflight.check_training('train_ode_cifar.py', {}, args)
+
     def test_selection_data_root_matches_training_and_explicit_override_wins(self):
         from inference_utils import _get_scangfi_location
         from trainer import _resolve_cifar_data_root
@@ -215,6 +302,173 @@ class DirectTimingTests(unittest.TestCase):
 
 
 class StageFailureTests(unittest.TestCase):
+    def test_pcn_inherited_quantization_handoff_matches_trainer_paths(self):
+        root = Path(__file__).resolve().parents[1]
+        cases = [("source_iq12", None, "run", "run_ft_iq12"),
+                 ("source_iq12", "none", "run", "run_ft_iq12"),
+                 ("source_iq12", "8", "run", "run_ft_iq8"),
+                 ("source", None, "run", "run_ft"),
+                 ("source_iq12", "12", "run_iq12", "run_iq12_ft"),
+                 ("source_iq12_ctr", None, "run", "run_ft_iq12")]
+        for source_name, requested, tag, expected in cases:
+            with self.subTest(source=source_name, requested=requested, tag=tag), \
+                    tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                launch = directory / "launch_scripts"
+                launch.mkdir()
+                # Simulate the trainer's real preprocessing resolution, not the
+                # launcher's expected-root calculation. No model training runs.
+                (launch / "run_toggle_ode_mixed_ft.sh").write_text('''set -euo pipefail
+command "$PYTHON" - <<'PY'
+import os
+from pathlib import Path
+from input_preprocessing import resolve_preprocessing, append_preprocessing_suffix
+requested = os.environ['INPUT_QUANT_BITS']
+bits = None if requested == 'none' else int(requested)
+bits, center = resolve_preprocessing(os.environ['MODEL_DIR'], bits, False)
+output = append_preprocessing_suffix(os.environ['OUTPUT_SAVE_PATH'], bits, center)
+name = 'TIMMQAT5bNoneaNT0p0mul' + os.environ['MODEL_NAME_OVERRIDE']
+destination = Path(output) / name
+destination.mkdir(parents=True)
+(destination / (name + '_last_ckpt.pth')).touch()
+PY
+''')
+                (launch / "run_mc45_toggle_ablation.sh").write_text('''set -euo pipefail
+[[ "$MODEL_DIR" == "$EXPECTED_ROOT" && "$CKPT" == last ]]
+[[ -f "$MODEL_DIR/$MODEL_NAME/${MODEL_NAME}_last_ckpt.pth" ]]
+printf 'CORRECT_PREPROCESSING_HANDOFF\\n'
+''')
+                source = directory / source_name / "pretrain/pretrain_best_ckpt.pth"
+                source.parent.mkdir(parents=True)
+                source.touch()
+                env = dict(os.environ, REPO_ROOT=str(directory), PYTHON=sys.executable,
+                           PYTHONPATH=str(root), MODEL_KIND="pcn", TASK="cifar100",
+                           COUPLER_FAMILY="coupler_low_volt_cascode", TT_SINGLETON=str(source),
+                           TEACHER_CKPT=str(source), PCN_PRETRAIN_NAME="pretrain",
+                           PCN_PRETRAIN_ROOT=str(source.parent.parent), PRETRAIN_CKPT_SELECTION="best",
+                           FINAL_EVAL_ONLY="true", RUN_TAG=tag, STAGE="all", PREFLIGHT_ONLY="false",
+                           REHEARSAL_ONLY="false", EXPECTED_ROOT="saved_ckpt_runs/" + expected)
+                for key in ("INPUT_QUANT_BITS", "FT_CKPT_SELECTION", "STUDY_ARTIFACT_ROOT",
+                            "PREFLIGHT_PYTHON"):
+                    env.pop(key, None)
+                if requested is not None:
+                    env["INPUT_QUANT_BITS"] = requested
+                result = subprocess.run(
+                    ["bash", str(root / "launch_scripts/run_cifair100_tt_singleton_ft_eval.sh")],
+                    env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("CORRECT_PREPROCESSING_HANDOFF", result.stdout)
+
+    def test_final_only_checkpoint_selection_and_early_rejection(self):
+        from types import SimpleNamespace
+        from diagnostic_scripts import verify_tt_singleton_launch as preflight
+        root = Path(__file__).resolve().parents[1]
+        prefix = (root / "launch_scripts/run_cifair100_tt_singleton_ft_eval.sh").read_text().split(
+            "\nrun_pcn_ft() {", 1)[0]
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            required = directory / "required.csv"
+            required.touch()
+            for kind in ("pcn", "wrn_c27", "resnet110"):
+                for final_only in ("false", "true", "True", "1", "yes", "t", "0"):
+                    enabled = final_only.lower() in ("yes", "true", "t", "1")
+                    for selection in (None, "last", "best"):
+                        for stage in ("all", "eval"):
+                            with self.subTest(kind=kind, final_only=final_only,
+                                              selection=selection, stage=stage):
+                                env = dict(os.environ, REPO_ROOT=str(directory), MODEL_KIND=kind,
+                                           TASK="cifar100", COUPLER_FAMILY="coupler_low_volt_cascode",
+                                           TT_SINGLETON=str(required), TEACHER_CKPT=str(required),
+                                           CNN_PRETRAIN_CKPT=str(required), WRN_ONE_OVER_Q="4",
+                                           FINAL_EVAL_ONLY=final_only, STAGE=stage,
+                                           PRETRAIN_CKPT_SELECTION="best", PREFLIGHT_ONLY="false",
+                                           REHEARSAL_ONLY="false")
+                                env.pop("FT_CKPT_SELECTION", None)
+                                if selection is not None:
+                                    env["FT_CKPT_SELECTION"] = selection
+                                result = subprocess.run(
+                                    ["bash", "-c", prefix + '\nprintf "SELECTED %s %s\\n" '
+                                     '"$PRETRAIN_CKPT_SELECTION" "$FT_CKPT_SELECTION"'],
+                                    env=env, capture_output=True, text=True, timeout=10)
+                                if enabled and selection == "best" and stage != "eval":
+                                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                                    self.assertIn("only produces last checkpoints", result.stderr)
+                                else:
+                                    expected = selection or ("last" if enabled else "best")
+                                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                                    self.assertIn(f"SELECTED best {expected}", result.stdout)
+        args = SimpleNamespace(final_eval_only=True, validation_mode=False)
+        with patch.dict(os.environ, {"FT_CKPT_SELECTION": "best"}):
+            with self.assertRaisesRegex(ValueError, "only produces last checkpoints"):
+                preflight.check_training("train_ode_cifar.py", {}, args)
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(preflight.ft_checkpoint_selection(args), "last")
+            args.final_eval_only = False
+            self.assertEqual(preflight.ft_checkpoint_selection(args), "best")
+            args.final_eval_only = args.validation_mode = True
+            self.assertEqual(preflight.ft_checkpoint_selection(args), "best")
+
+    def test_final_only_handoff_uses_last_not_stale_best(self):
+        root = Path(__file__).resolve().parents[1]
+        children = {
+            "run_toggle_ode_mixed_ft.sh": '''set -euo pipefail
+name="TIMMQAT5bNoneaNT0p0mul${MODEL_NAME_OVERRIDE}"
+dest="${OUTPUT_SAVE_PATH}_iq12/${name}"
+mkdir -p "$dest"
+touch "$dest/${name}_last_ckpt.pth"
+''',
+            "run_mc45_toggle_ablation.sh": '''set -euo pipefail
+[[ "$CKPT" == last && -f "$MODEL_DIR/$MODEL_NAME/${MODEL_NAME}_last_ckpt.pth" ]]
+printf 'EVALUATED_LAST\\n'
+''',
+            "run_feedforward_physical_ft.sh": '''set -euo pipefail
+name="custom_noresize_${TASK}_${MODEL_NAME}"
+dest="${OUTPUT_DIR}_iq12/${TASK}/custom_noresize/${MODEL_NAME}/${name}"
+mkdir -p "$dest"
+touch "$dest/${name}_full_param_last_ckpt.pth"
+''',
+            "run_feedforward_mc45_ablation.sh": '''set -euo pipefail
+[[ "$MODEL_CKPT" == *_full_param_last_ckpt.pth && -f "$MODEL_CKPT" ]]
+printf 'EVALUATED_LAST\\n'
+''',
+        }
+        for kind in ("pcn", "wrn_c27", "resnet110"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                launch = directory / "launch_scripts"
+                launch.mkdir()
+                for name, text in children.items():
+                    (launch / name).write_text(text)
+                source = directory / "source/pretrain/pretrain_best_ckpt.pth"
+                source.parent.mkdir(parents=True)
+                source.touch()
+                # A successful final-only trainer must not hand off this older best.
+                if kind == "pcn":
+                    name = "TIMMQAT5bNoneaNT0p0mulpretrain"
+                    stale = directory / "saved_ckpt_runs/test_ft_iq12" / name / (name + "_best_ckpt.pth")
+                else:
+                    arch = "resnet110_cifar" if kind == "resnet110" else "wrn_flexible_cifar_avgpool_shortcut"
+                    name = "custom_noresize_cifar100_" + arch
+                    stale = directory / "saved_ckpt_runs/test_ft_iq12/cifar100/custom_noresize" / arch / name / (name + "_full_param_best_ckpt.pth")
+                stale.parent.mkdir(parents=True)
+                stale.write_text("stale checkpoint")
+                env = dict(os.environ, REPO_ROOT=str(directory), PYTHON=sys.executable,
+                           MODEL_KIND=kind, TASK="cifar100",
+                           COUPLER_FAMILY="coupler_low_volt_cascode", TT_SINGLETON=str(source),
+                           TEACHER_CKPT=str(source), CNN_PRETRAIN_CKPT=str(source), WRN_ONE_OVER_Q="4",
+                           PCN_PRETRAIN_NAME="pretrain", PCN_PRETRAIN_ROOT=str(source.parent.parent),
+                           PRETRAIN_CKPT_SELECTION="best", FINAL_EVAL_ONLY="true", INPUT_QUANT_BITS="12",
+                           RUN_TAG="test", STAGE="all", PREFLIGHT_ONLY="false", REHEARSAL_ONLY="false",
+                           RUN_BN_RECAL_EVAL="true" if kind != "pcn" else "false")
+                for key in ("STUDY_ARTIFACT_ROOT", "FT_CKPT_SELECTION", "WRN_RECOVERY_CKPT"):
+                    env.pop(key, None)
+                result = subprocess.run(
+                    ["bash", str(root / "launch_scripts/run_cifair100_tt_singleton_ft_eval.sh")],
+                    env=env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.stdout.count("EVALUATED_LAST"), 1 if kind == "pcn" else 2)
+                self.assertEqual(stale.read_text(), "stale checkpoint")
+
     def test_pcn_python_pipe_failure_cannot_reuse_stale_best(self):
         import re
         root = Path(__file__).resolve().parents[1]
@@ -235,7 +489,7 @@ class StageFailureTests(unittest.TestCase):
             launch = directory / "launch_scripts/run_toggle_ode_mixed_ft.sh"
             launch.parent.mkdir()
             launch.write_text("#!/bin/bash\nset -e\nfalse | tee /dev/null\n")
-            env = dict(os.environ, REPO_ROOT=str(directory), MODEL_KIND="pcn",
+            env = dict(os.environ, REPO_ROOT=str(directory), PYTHON=sys.executable, MODEL_KIND="pcn",
                        TASK="cifar100", COUPLER_FAMILY="coupler_monte",
                        TT_SINGLETON=str(singleton), TEACHER_CKPT=str(teacher),
                        RUN_TAG="stale", STAGE="ft", REHEARSAL_ONLY="false",
@@ -291,7 +545,7 @@ set -euo pipefail
             source.touch()
             csv = directory / "singleton.csv"
             csv.touch()
-            env = dict(os.environ, REPO_ROOT=str(directory), MODEL_KIND="resnet110",
+            env = dict(os.environ, REPO_ROOT=str(directory), PYTHON=sys.executable, MODEL_KIND="resnet110",
                        TASK="cifar100", COUPLER_FAMILY="coupler_monte", STAGE="all",
                        TT_SINGLETON=str(csv), TEACHER_CKPT=str(source), CNN_PRETRAIN_CKPT=str(source),
                        WRN_ONE_OVER_Q="4", REHEARSAL_ONLY="true", PREFLIGHT_ONLY="false",

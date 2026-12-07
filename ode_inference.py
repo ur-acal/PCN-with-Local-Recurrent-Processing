@@ -21,7 +21,7 @@ from data_utils import MISMATCH_LEVELS_5b
 from pc_conv import PCConvNoisy, PCConv, PartialTiedPCConv
 from pc_model import PCNet, PCNetWithMiddleConv, PCN_CLASSES, PC_CONV_CLASS
 from inference_utils import load_and_prepare_model, replace_transpose_conv, get_test_data, test_once
-from ode_pc import make_ode_block, is_adaptive, ODEBLOCK_CLASSES, ODEWrapper_CLASSES, wrap_ode_block
+from ode_pc import make_ode_block, is_adaptive, ODEBLOCK_CLASSES, ODEWrapper_CLASSES, wrap_ode_block, TogglePulseFFFB
 from cross_sim_inference import calibrate_input
 from validation import Validator, snapshot_clean_mvm_mat_values, assert_mvm_mats_all_values_noised, MVMConv
 from measured_pooling import configure_measured_pooling
@@ -46,6 +46,8 @@ def parse_args():
     parser.add_argument("--ckpt", type=str, default="best")
     from final_linear import add_final_head_args
     add_final_head_args(parser)
+    from wta import add_wta_args
+    add_wta_args(parser)
     parser.add_argument(
         "--measured_activation_scope", choices=("all", "pc_only"),
         default=os.environ.get("MEASURED_ACTIVATION_SCOPE") or None,
@@ -694,7 +696,10 @@ def run_test_only(args, test_dataloader, ckpt_path, pc_conv, device, return_net=
     # _ = net_(test_batch)
     # _, predicted_raw = torch.max(_, 1)
     if not args.count_mac:
-        test_once(net_, test_dataloader, device, args.model_name, img_type=args.img_type, task=args.task)
+        from wta import make_wta
+        test_once(net_, test_dataloader, device, args.model_name,
+                  img_type=args.img_type, task=args.task,
+                  wta=make_wta(net_, args))
     # net_.recover_params()
     # test_once(net_, test_dataloader, device)
 
@@ -730,6 +735,14 @@ def run_test_only(args, test_dataloader, ckpt_path, pc_conv, device, return_net=
 
 def run_ode_inference(linear_study=None):
     args = parse_args()
+    if getattr(args, 'enable_wta', False):
+        from wta import WTAConfig
+        WTAConfig(**{key: getattr(args, 'wta_'+key) for key in vars(WTAConfig())})
+        if args.wta_mode == 'nonideal':
+            from wta import resolve_evaluation_corner
+            resolve_evaluation_corner(args)
+        if args.hw_validate or args.count_mac or args.analyze_mode is not None:
+            raise ValueError('WTA is an accuracy decoder, not a trajectory/MAC/mismatch-analysis mode')
     if args.rhs_current_summary:
         from rhs_current_clamp import read_summary
         read_summary(args.rhs_current_summary, args.rhs_current_bound_percentile)
@@ -811,11 +824,29 @@ def run_ode_inference(linear_study=None):
         normalize_student_input=args.normalize_student_input)
     ckpt_path = os.path.join(args.model_dir, args.model_name, args.model_name + "_{}_ckpt.pth".format(args.ckpt))
 
+    pulse_validation = args.hw_validate and issubclass(
+        ODEBLOCK_CLASSES[args.ode_block], TogglePulseFFFB)
+    validation_trials = {}
+    validation_batch = None
+    if pulse_validation:
+        if not (args.test_expanded and args.ablation_single_case and args.rec_full_traj):
+            raise ValueError('Pulse validation requires test_expanded, ablation_single_case and rec_full_traj.')
+        if args.valid_samples <= 0 or args.noisy_trials <= 0:
+            raise ValueError('valid_samples and noisy_trials must be positive.')
+        if args.t_end_sf != 1.0 or args.hw_val_inp:
+            raise ValueError('Pulse validation uses the normal pulse duration and cached dataset inputs.')
+        if args.sweep_eps:
+            raise ValueError('Pulse validation requires one noise configuration, not an eps sweep.')
+        inputs, targets = next(iter(test_dataloader))
+        if len(inputs) < args.valid_samples:
+            raise ValueError('test_bs must be at least valid_samples.')
+        validation_batch = (inputs[:args.valid_samples].clone(), targets[:args.valid_samples].clone())
+
     with torch.no_grad():
         if args.test_only:
             run_test_only(args, test_dataloader, ckpt_path, pc_conv, device, noise_level=args.test_only_nl)
             exit(0)
-        elif args.hw_validate:
+        elif args.hw_validate and not pulse_validation:
             run_validation_data_gen(args,
                                     get_test_data(
                                         test_bs=args.test_bs, img_type=args.img_type,
@@ -865,6 +896,8 @@ def run_ode_inference(linear_study=None):
     if args.d_end > 0 and args.n_sweep_right > 0:
         t_end_after = torch.arange(gt_t_end, sweep_end, args.d_end / args.n_sweep_right, dtype=torch.float32)
     t_end_list = torch.cat([t_end_before, t_end_after]).tolist()
+    if pulse_validation and len(t_end_list) != 1:
+        raise ValueError('Pulse validation requires exactly one integration duration.')
 
     logging.warning("Running ODE pcn inference, method: {}, tol: {}".format(args.method, args.tol))
     num_layers = int(args.model_name.split("Layers")[0].split("_")[-1])
@@ -955,8 +988,10 @@ def run_ode_inference(linear_study=None):
                                              args.enable_slow_coupler_noise or args.enable_dtc_nonideality) else 1
                     trials = min(5, trials) if noise_level <= 0 and args.thermal_noise and args.test_expanded else trials
                 acc_list = []
-                if args.tc_nonidealities:
-                    trials = noisy_trials  # Includes curve-only stochastic trials.
+                if args.tc_nonidealities or pulse_validation or getattr(args, 'enable_wta', False):
+                    # WTA has its own trial hardware and random tie/timeout draws,
+                    # even with upstream noise off. Do not collapse/cap its trials.
+                    trials = noisy_trials
                 for t in range(trials):
                     trial_seed = None
                     noisy_params = {"noise_level": noise_level, "weight": None}
@@ -1067,6 +1102,7 @@ def run_ode_inference(linear_study=None):
                                                   result_path=os.path.join(args.hw_val_path, args.model_name,
                                                                            "{}b".format(args.w_bits)),
                                                   wrapper=saved_wrappers["wrappers"],
+                                                  record_full_traj=pulse_validation,
                                                   expanded_gaussian_curve_cpu_offload=(
                                                       args.expanded_gaussian_curve_cpu_offload))
                             logging.warning("Unroll or load expanded weights finished")
@@ -1130,18 +1166,34 @@ def run_ode_inference(linear_study=None):
                             torch.cuda.manual_seed_all(trial_data_seed)
                     if linear_study is not None:
                         linear_study.start(net_, args, t)
-                    pbar = tqdm(enumerate(test_dataloader), total=len(test_dataloader), disable=False)
+                    trial_dataloader = [validation_batch] if pulse_validation else test_dataloader
+                    from wta import make_wta
+                    wta = make_wta(net_, args, trial=t)
+                    if wta is not None and pulse_validation:
+                        raise ValueError('WTA accuracy readout is not supported during trajectory export')
+                    pbar = tqdm(enumerate(trial_dataloader), total=len(trial_dataloader), disable=False)
                     for batch_idx, (inputs, targets) in pbar:
                         inputs, targets = inputs.to(device), targets.to(device)
                         with torch.no_grad():
-                            output_tensor = net_(inputs)
+                            if pulse_validation:
+                                validation_trials[t], output_tensor = valid_ins.capture_validate_data(
+                                    saved_wrappers["wrappers"], inputs)
+                            else:
+                                if wta is None:
+                                    output_tensor = net_(inputs)
+                                else:
+                                    output_tensor, wta_result = wta.forward(net_, inputs)
                             if torch.isnan(output_tensor).any():
                                 logging.warning("=====> Output tensor contains nan values. <=====")
 
                         if linear_study is not None:
                             linear_study.record(batch_idx, targets, output_tensor)
                         # Get the predicted class
-                        _, predicted = torch.max(output_tensor, 1)
+                        if wta is None:
+                            _, predicted = torch.max(output_tensor, 1)
+                        else:
+                            predicted = wta_result.predicted
+                            wta.record(wta_result, targets, output_tensor)
                         total += targets.size(0)
                         correct += (predicted == targets).sum().item()
 
@@ -1153,6 +1205,8 @@ def run_ode_inference(linear_study=None):
 
                     # Calculate the accuracy
                     accuracy = 100 * correct / total
+                    if wta is not None:
+                        wta.report()
                     report_rhs_current_clamp(current_limits, args, t, accuracy)
                     if linear_study is not None:
                         linear_study.finish(accuracy)
@@ -1236,6 +1290,15 @@ def run_ode_inference(linear_study=None):
 
         acc_dict[real_t_end] = {"noise_acc_spec": noise_acc_spec_all, "t": (t_end, real_t_end, min_real_t, max_real_t)}
 
+    if pulse_validation:
+        if len(validation_trials) != args.noisy_trials:
+            raise RuntimeError('Incomplete pulse-validation trials.')
+        result_dir = os.path.join(args.hw_val_path, args.model_name, f'{args.w_bits}b')
+        os.makedirs(result_dir, exist_ok=True)
+        sample_path = os.path.join(result_dir, f'{args.valid_samples}samples_{args.method}.pkl')
+        with open(sample_path, 'wb') as handle:
+            pickle.dump(validation_trials, handle)
+        logging.warning('Pulse validation trials dumped to: %s', sample_path)
     if args.ablation_single_case:
         return
 

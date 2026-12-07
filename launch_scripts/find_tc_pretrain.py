@@ -16,7 +16,10 @@ import torch
 
 def find_pretrain(root, *, inp, out, pool, task, img_type, block,
                   pcn='PCNetNoBatchNorm', bits=None, center=False,
-                  stride=(1,), kernel=(3,), selection='last', normalize_student_input=None):
+                  stride=(1,), kernel=(3,), selection='last', normalize_student_input=None,
+                  num_epochs=300):
+    if num_epochs <= 0:
+        raise ValueError('num_epochs must be positive')
     root = Path(root).resolve(strict=True)
     config = json.loads((root / 'run_config.json').read_text())
     if (config.get('input_quant_bits'), config.get('center_student_input')) != (bits, center):
@@ -63,8 +66,8 @@ def find_pretrain(root, *, inp, out, pool, task, img_type, block,
             # Best checkpoints alone do not establish completion of pretraining.
             completed = d if selection == 'last' else torch.load(
                 directory / f'{name}_last_ckpt.pth', map_location='cpu', weights_only=False)
-            if completed.get('epoch') != 300 or completed.get('acc') is None:
-                raise ValueError('no completed 300-epoch pretraining checkpoint')
+            if completed.get('epoch') != num_epochs or completed.get('acc') is None:
+                raise ValueError(f'no completed {num_epochs}-epoch pretraining checkpoint')
             net = d['net']
             if any('parametrizations.' in k for k in net):
                 raise ValueError('QAT checkpoint is not pretraining')
@@ -92,6 +95,7 @@ def main():
     p.add_argument('--bits', default='none')
     p.add_argument('--center', choices=('true', 'false'), default='false')
     p.add_argument('--selection', choices=('last', 'best'), default='last')
+    p.add_argument('--num_epochs', type=int, default=300)
     from rgb_teacher_preprocessing import normalization_bool
     p.add_argument('--normalize_student_input', type=normalization_bool,
                    default=os.environ.get('NORMALIZE_STUDENT_INPUT') or None)

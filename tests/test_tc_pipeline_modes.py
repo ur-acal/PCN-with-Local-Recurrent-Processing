@@ -62,6 +62,18 @@ class DiscoveryTests(unittest.TestCase):
                        block='ToggleODEXInitFFFB')
         self.assertEqual(find_pretrain(self.root, **request), path)
 
+    def test_custom_pretrain_epochs(self):
+        checkpoint = copy.deepcopy(self.checkpoint)
+        checkpoint['epoch'] = 60
+        self.write(self.name, checkpoint)
+        self.assertEqual(find_pretrain(self.root, **self.request, num_epochs=60), self.path)
+        with self.assertRaisesRegex(ValueError, '300-epoch'):
+            find_pretrain(self.root, **self.request)
+        checkpoint['epoch'] = 59
+        self.write(self.name, checkpoint)
+        with self.assertRaisesRegex(ValueError, '60-epoch'):
+            find_pretrain(self.root, **self.request, num_epochs=60)
+
     def test_toggle_ft_and_eval_routes_from_verified_checkpoint(self):
         checkpoint = copy.deepcopy(self.checkpoint)
         checkpoint['init_args']['model_args']['inp_channels'] = [4, 16]
@@ -94,6 +106,7 @@ eval_one_combo_model() { echo "CALL:eval:$2"; }
             FT_OUTPUT_SAVE_PATH=str(self.root), LOGDIR=str(self.root/'toggle_logs'),
             TRAIN_ODE_BLOCK='ToggleODEXInitFFFB', FT_ODE_BLOCK='ToggleODEXInitFFFB',
             INF_ODE_BLOCK='TogglePulseODEXInitFFFB', FINAL_EVAL_ONLY='false',
+            PRETRAIN_NUM_EPOCHS='300',
             TASK='cifar10', IMG_TYPE='CiFAIR', PCN='PCNetNoBatchNorm',
             INPUT_QUANT_BITS='none', CENTER_STUDENT_INPUT='false')
         result = subprocess.run(['bash', '-c', preamble+phases], cwd=ROOT,
@@ -120,6 +133,7 @@ eval_one_combo_model() { echo "CALL:eval:$2"; }
             FT_OUTPUT_SAVE_PATH=str(self.root), LOGDIR=str(self.root/'logs'), FIXTURE=self.name,
             EXP='test',SLURM_JOB_ID='fixture',TRAIN_ODE_BLOCK='ODEXInitFFFB',FT_ODE_BLOCK='ODEXInitFFFB',
             INF_ODE_BLOCK='ODEXInitFFFB',FINAL_EVAL_ONLY='true',TASK='cifar10',IMG_TYPE='rgb',
+            PRETRAIN_NUM_EPOCHS='300',
             PCN='PCNetNoBatchNorm',INPUT_QUANT_BITS='none',CENTER_STUDENT_INPUT='false')
         expected={'default':['pretrain','ft','eval'],'pretrain_only':['pretrain'],
                   'ft_only':['ft'],'ft_and_eval':['ft','eval']}

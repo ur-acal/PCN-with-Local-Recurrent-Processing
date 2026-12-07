@@ -1785,6 +1785,11 @@ class Validator(nn.Module):
         if self.record_full_traj:
             assert self.wrappers is not None
             for _idx, _layer in enumerate(self.model.PcConvs):
+                if isinstance(_layer, TogglePulseFFFB):
+                    # Observe the real PWM forward; never replace it with the
+                    # inherited continuous-ODE forward_full_steps implementation.
+                    _layer._record_pulse_traj = True
+                    continue
                 _w = self.wrappers[_idx]
                 orig_forward = _layer.forward
 
@@ -1920,10 +1925,33 @@ class Validator(nn.Module):
                     if traj is not None and steps is not None:
                         res[key]["traj"] = traj
                         res[key]["steps"] = steps
+                        if getattr(mod, '_record_pulse_traj', False):
+                            # Pulse trajectories provide an initial state even without an init_y hook.
+                            res[key].setdefault('init_res', traj[0][0].copy())
+                            res[key]['compute_time'] = float(steps[-1])
 
             handlers.append(_layer.register_forward_pre_hook(pre_hook))
             handlers.append(_layer.register_forward_hook(post_hook))
         return res, handlers
+
+    @torch.no_grad()
+    def capture_validate_data(self, wrappers, inputs):
+        """Return one legacy-format layer dictionary without writing a file."""
+        initializers = [(layer, layer.init_y,
+                         getattr(layer, '_init_y_wrapped_for_capture', False))
+                        for layer in self.model.PcConvs]
+        res, handlers = self._register_hook_for_record(wrappers)
+        try:
+            output = self.model(inputs.to(self.device))
+        finally:
+            for handler in handlers:
+                handler.remove()
+            for layer, init_y, already_wrapped in initializers:
+                if not already_wrapped:
+                    layer.init_y = init_y
+                    if hasattr(layer, '_init_y_wrapped_for_capture'):
+                        del layer._init_y_wrapped_for_capture
+        return res, output
 
     @torch.no_grad()
     def gen_validate_data(self, wrappers, solver, n_samples=20, sample_inp=None, select_layer=6):

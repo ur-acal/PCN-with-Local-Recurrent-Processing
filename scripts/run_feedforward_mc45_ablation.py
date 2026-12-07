@@ -42,6 +42,8 @@ def parse_args():
     p = argparse.ArgumentParser()
     from final_linear import add_final_head_args
     add_final_head_args(p)
+    from wta import add_wta_args
+    add_wta_args(p)
     p.add_argument("--model_name", required=True)
     p.add_argument("--wrn_depth", type=int, default=None)
     p.add_argument("--intermediate_activation", choices=("relu", "relu6"), default=None)
@@ -215,6 +217,8 @@ def run_corner(args, corner, relu_indices):
             else str(args.bn_calibration_samples)),
     ]
     from final_linear import HEAD_DEFAULTS
+    from wta import wta_cli_args
+    command.extend(wta_cli_args(args))
     for key in ('final_head_type', *HEAD_DEFAULTS):
         value = getattr(args, key, None)
         if value is not None:

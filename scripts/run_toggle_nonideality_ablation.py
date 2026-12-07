@@ -173,6 +173,8 @@ def parse_args():
     parser.add_argument("--output_dir", default="results/prompt2_toggle_ablation")
     parser.add_argument("--cases", nargs="+", choices=tuple(CASES), default=list(DEFAULT_CASES))
     parser.add_argument("--test_bs", type=int, default=128)
+    parser.add_argument('--hw_validate', type=lambda v: v.lower() in ('true', 'yes', '1'), default=False)
+    parser.add_argument('--valid_samples', type=int, default=10)
     parser.add_argument("--max_eval_batches", type=int, default=0)
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--toggle_level", type=int, choices=(2, 3), default=3)
@@ -256,6 +258,8 @@ def parse_args():
         help="Use this activation curve for every corner instead of the "
              "corner-specific ReLU Monte-Carlo file.")
     add_final_head_args(parser)
+    from wta import add_wta_args
+    add_wta_args(parser)
     parser.add_argument("--activation_corner", default="TT")
     parser.add_argument(
         "--measured_activation_scope", choices=("all", "pc_only"),
@@ -415,10 +419,16 @@ def build_command(args, case_name):
         command.extend([
             "--measured_activation_scope", args.measured_activation_scope])
     from final_linear import HEAD_DEFAULTS
+    from wta import wta_cli_args
+    command.extend(wta_cli_args(args))
     for key in ('final_head_type', *HEAD_DEFAULTS):
         value = getattr(args, key, None)
         if value is not None:
             command.extend(['--' + key, str(value)])
+    if getattr(args, 'hw_validate', False):
+        command.extend(['--hw_validate', 'true', '--rec_full_traj', 'true',
+                        '--valid_samples', str(args.valid_samples),
+                        '--hw_val_path', str(args.output_dir)])
     if args.input_quant_bits is not None:
         command.extend(["--input_quant_bits", str(args.input_quant_bits)])
     if args.center_student_input is not None:
@@ -499,6 +509,9 @@ def _corner_trial_configuration(args, corner, corner_index):
 def build_corner_command(args, corner, corner_index):
     trial_config = _corner_trial_configuration(args, corner, corner_index)
     command = build_command(args, "all_known")
+    if getattr(args, 'hw_validate', False):
+        # Isolate corners so concurrent MC45 workers cannot overwrite the pickle.
+        _set_command_arg(command, '--hw_val_path', str(Path(args.output_dir) / corner['id']))
     _set_command_arg(command, "--ablation_case_name", corner["id"])
     _set_command_arg(command, "--full_45_corner_test", "true")
     _set_command_arg(command, "--C", args.full_45_corner_C)

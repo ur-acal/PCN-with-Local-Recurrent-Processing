@@ -210,6 +210,74 @@ class TCDisabledAuditTests(unittest.TestCase):
              "                self, state, duration, constant_rhs, summing_delta, coupler_delta)\n"
              "            return self.project_state(updated)\n"
              "        if self.toggle_fast_path and constant_rhs is not None:\n"),
+            # Opt-in pulse trajectory observation: allow only the reviewed
+            # recording helpers/calls. Keep comparing the complete class ASTs
+            # so changing a guard, update, RNG call or recorded value still fails.
+            ('        for _ in range(n_cycles):\n'
+             '            if self.reset_z:\n'
+             '                z = torch.zeros_like(z)\n',
+             '        for cycle in range(n_cycles):\n'
+             '            if self.reset_z:\n'
+             '                z = torch.zeros_like(z)\n'
+             "                if cycle and getattr(self, '_record_pulse_traj', False):\n"
+             '                    self._record_pulse_state(y, z)\n'),
+            ('        z = self.init_z(y)\n'
+             '        cycle_params = self.resolve_cycle_params(y)\n'
+             '        y = self._run_cycles(y, z, cycle_params)\n'
+             '        return self._finish_forward(y)\n',
+             '        z = self.init_z(y)\n'
+             "        if getattr(self, '_record_pulse_traj', False):\n"
+             '            self._start_pulse_recording(y, z)\n'
+             '        cycle_params = self.resolve_cycle_params(y)\n'
+             '        y = self._run_cycles(y, z, cycle_params)\n'
+             "        if getattr(self, '_record_pulse_traj', False):\n"
+             '            self._finish_pulse_recording()\n'
+             '        return self._finish_forward(y)\n'),
+            ('class TogglePulseFFFB(ToggleAveragedPhysicalFFFB):\n'
+             '    supports_post_quant_mismatch = False\n',
+             'class TogglePulseFFFB(ToggleAveragedPhysicalFFFB):\n'
+             '    supports_post_quant_mismatch = False\n\n'
+             '    def _start_pulse_recording(self, y, z):\n'
+             '        self._pulse_record_states = ([], [])\n'
+             '        self._pulse_record_times = []\n'
+             '        self._pulse_record_time = 0.0\n'
+             '        self._record_pulse_state(y, z)\n\n'
+             '    def _record_pulse_state(self, y, z, duration=0.0):\n'
+             '        self._pulse_record_time += float(duration)\n'
+             '        self._pulse_record_times.append(self._pulse_record_time)\n'
+             '        for records, value in zip(self._pulse_record_states, (y, z)):\n'
+             '            records.append(value.detach().reshape(value.shape[0], -1).cpu().clone())\n\n'
+             '    def _finish_pulse_recording(self):\n'
+             '        self._last_full_traj = tuple(\n'
+             '            torch.stack(records).numpy() for records in self._pulse_record_states)\n'
+             '        self._last_full_steps = np.asarray(self._pulse_record_times)\n'
+             '        del self._pulse_record_states, self._pulse_record_times\n'),
+            ('                active_coupler_count=active_coupler_count)\n'
+             '        return z\n',
+             '                active_coupler_count=active_coupler_count)\n'
+             "            if getattr(self, '_record_pulse_traj', False):\n"
+             '                self._record_pulse_state(y_hold, z, dt)\n'
+             '        return z\n'),
+            ('                active_coupler_count=active_coupler_count)\n'
+             '        return y\n',
+             '                active_coupler_count=active_coupler_count)\n'
+             "            if getattr(self, '_record_pulse_traj', False):\n"
+             '                self._record_pulse_state(y, self._pulse_record_z, dt)\n'
+             '        return y\n'),
+            ('        T_z, T_y = cycle_params\n'
+             '        z = self.run_z_stage(y, z, T_z)\n'
+             '        h = self.act_fn(z)\n'
+             '        y = self.run_y_stage(y, h, T_y)\n'
+             '        return y, z\n',
+             '        T_z, T_y = cycle_params\n'
+             '        z = self.run_z_stage(y, z, T_z)\n'
+             '        h = self.act_fn(z)\n'
+             "        if getattr(self, '_record_pulse_traj', False):\n"
+             '            self._pulse_record_z = z\n'
+             '        y = self.run_y_stage(y, h, T_y)\n'
+             "        if getattr(self, '_record_pulse_traj', False):\n"
+             '            del self._pulse_record_z\n'
+             '        return y, z\n'),
         ]
         for old, new in fixes:
             self.assertEqual(previous.count(old), 1, "Pinned baseline changed: " + old)
