@@ -531,6 +531,12 @@ def get_args():
                 "pass --validation_mode explicitly. Use a validation-aware "
                 "launcher so checkpoint, teacher, log, and result names are isolated.")
         args.validation_mode = False
+    if args.model_name is not None:
+        pooling_checkpoint = os.path.join(args.save_path, args.model_name,
+            args.model_name + '_{}_ckpt.pth'.format(args.ckpt))
+        if os.path.isfile(pooling_checkpoint):
+            from measured_pooling import resolve_pooling_args
+            resolve_pooling_args(args, checkpoint_path=pooling_checkpoint)
     validate_tc(args)
     return args
 
@@ -1080,6 +1086,9 @@ def main():
         model.dropout = args.dropout
 
     args.measured_activation_scope = model.measured_activation_scope
+    from measured_pooling import resolve_pooling_args
+    resolve_pooling_args(args, checkpoint={'measured_pooling': getattr(
+        model, '_measured_pooling_config', None)})
 
     from final_linear import select_model_head, config_from_args, configure_model_head
     select_model_head(model, getattr(args, 'final_head_type', None),
@@ -1283,13 +1292,18 @@ def main():
             raise ValueError(
                 "Measured pooling training requires a wrapped ODE model.")
         pooling_source = args.measured_pooling_curve_path or args.nonlinear_R_table
-        if args.tc_nonidealities and args.nonlinear_R_curve_sampling == 'multivariate_gaussian' and args.measured_pooling_curve_path is None:
+        if (args.measured_pooling_mode != 'buffer' and args.tc_nonidealities
+                and args.nonlinear_R_curve_sampling == 'multivariate_gaussian'
+                and args.measured_pooling_curve_path is None):
             raise ValueError("TC measured pooling requires measured_pooling_curve_path, not the coupler means.")
         pooling_R = args.measured_pooling_nominal_R
         if pooling_R is None:
             pooling_R = 10e3 if args.tc_nonidealities else args.R
         pooling_kwargs = dict(curve_path=pooling_source, nominal_R=pooling_R)
-        if args.tc_nonidealities:
+        if args.measured_pooling_mode == 'buffer':
+            from measured_pooling import buffer_pooling_options
+            pooling_kwargs = dict(nominal_R=pooling_R, **buffer_pooling_options(args))
+        elif args.tc_nonidealities:
             from tc_cli import pooling_options
             pooling_kwargs = pooling_options(args, wrappers)
         configure_measured_pooling(
@@ -1305,7 +1319,7 @@ def main():
         logging.warning(
             "Measured average-pooling training enabled: table=%s, "
             "quantity=%s, nominal_R=%s",
-            pooling_kwargs.get('curve_path') or pooling_source,
+            pooling_kwargs.get('buffer_source') or pooling_kwargs.get('curve_path') or pooling_source,
             args.nonlinear_R_mc_quantity, pooling_kwargs['nominal_R'])
 
     if args.ft_corner_coupled_sampling:

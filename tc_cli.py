@@ -9,6 +9,8 @@ NOISE_KEYS = ('enable_spin_variation','sigma_spin','spin_variation_mean','spin_v
     'tc_noise_stages','tc_noise_reference_R','tc_asd_reference_p','tc_fb_asd_path')
 
 def add_tc_arguments(parser):
+    from measured_pooling import add_pooling_args
+    add_pooling_args(parser)
     if '--nonlinear_R_curve_sampling' not in parser._option_string_actions:
         parser.add_argument('--nonlinear_R_curve_sampling', default=None,
                             choices=('multivariate_gaussian', 'empirical_with_replacement'))
@@ -138,7 +140,9 @@ def validate_tc(args, inference=False):
     if any(getattr(args,key,False) for key in ('enable_slow_summing_current','enable_slow_coupler_noise','enable_dtc_nonideality')):
         raise ValueError('TC has no slow offsets or DTC in this recipe.')
     gaussian = args.nonlinear_R_curve_sampling == 'multivariate_gaussian'
-    if gaussian and args.enable_measured_pooling and not args.measured_pooling_curve_path:
+    if (gaussian and args.enable_measured_pooling
+            and getattr(args, 'measured_pooling_mode', None) != 'buffer'
+            and not args.measured_pooling_curve_path):
         raise ValueError('TC pooling needs its own measured_pooling_curve_path.')
     if gaussian and args.nonlinear_R and not args.tc_covariance_table:
         raise ValueError('TC nonlinear-R needs tc_covariance_table as well as the mean table.')

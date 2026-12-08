@@ -107,6 +107,10 @@ DTC_LEADING_EDGE_JITTER_STD="${DTC_LEADING_EDGE_JITTER_STD:-0.005}"
 DTC_FALLING_EDGE_JITTER_STD="${DTC_FALLING_EDGE_JITTER_STD:-0.005}"
 
 CORNER_ARGS=()
+POOLING_MODE_ARGS=()
+for pooling_key in MEASURED_POOLING_MODE POOLING_BUFFER_SOURCE; do
+  [[ -z "${!pooling_key:-}" ]] || POOLING_MODE_ARGS+=("--${pooling_key,,}" "${!pooling_key}")
+done
 source ./launch_scripts/final_head_args.sh
 source ./launch_scripts/rhs_current_args.sh
 FIXED_RELU_ARGS=()
@@ -210,6 +214,7 @@ python scripts/run_toggle_nonideality_ablation.py \
   --full_45_corner_enable_spin_variation "${ENABLE_SPIN_VARIATION}" \
   --full_45_corner_enable_measured_activation "${ENABLE_MEASURED_ACTIVATION}" \
   --full_45_corner_enable_measured_pooling "${ENABLE_MEASURED_POOLING}" \
+  "${POOLING_MODE_ARGS[@]}" \
   --full_45_corner_enable_nonlinear_R "${ENABLE_NONLINEAR_R}" \
   --full_45_corner_enable_diff_mismatch "${ENABLE_DIFF_MISMATCH}" \
   --full_45_corner_enable_summing_current_noise "${ENABLE_SUMMING_CURRENT_NOISE}" \

@@ -34,8 +34,12 @@ def canonical_corner(value):
     return text
 
 
-def resolve_evaluation_corner(args):
-    """Inherit the existing evaluation selection, never a separate WTA corner."""
+def resolve_evaluation_corner(args, *, required=True):
+    """Inherit the evaluation selection; optional consumers may use all corners.
+
+    WTA remains strict by default. Optional resolution permits an absent or
+    mixed selection, never contradictory explicit corner selections.
+    """
     candidates = []
     label = str(getattr(args, 'ablation_case_name', ''))
     if re.fullmatch(r'(TT|FF|SS|FS|SF)_V[012]_T[012]', label.upper()):
@@ -60,6 +64,8 @@ def resolve_evaluation_corner(args):
                 if selected <= set(entry['curve_indices']):
                     candidates.append(f'{process.upper()}_V{voltage}_T{temperature}')
     if not candidates:
+        if not required:
+            return None
         raise ValueError('Nonideal WTA requires one corner from the existing evaluation selection; no TT fallback')
     if len(set(candidates)) != 1:
         raise ValueError(f'WTA/network evaluation corner mismatch: {candidates}')

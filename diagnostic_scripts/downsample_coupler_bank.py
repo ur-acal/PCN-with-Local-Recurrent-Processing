@@ -139,7 +139,7 @@ def select_adaptive_rows(voltages, curves, points=150):
     return sorted(selected)
 
 
-def export_buffer_bank(source, output, points=150):
+def export_buffer_bank(source, output, points=150, kind='wta_buffer'):
     """Copy adaptive native rows verbatim; measure fidelity against every source row."""
     import numpy as np
     source, output = Path(source).resolve(), Path(output).resolve()
@@ -149,7 +149,7 @@ def export_buffer_bank(source, output, points=150):
     if not files:
         raise ValueError(f'No source CSVs in {source}')
     output.parent.mkdir(parents=True, exist_ok=True)
-    manifest = dict(source=str(source), kind='wta_buffer', points_per_curve=points,
+    manifest = dict(source=str(source), kind=kind, points_per_curve=points,
         curves_per_file=100, selection='endpoints, then native row with largest '
         'absolute linear-interpolation error across all curves; independently per file',
         numeric_fields='verbatim source strings; no interpolation, scaling, averaging or rounding',
@@ -215,15 +215,16 @@ def main():
     parser.add_argument('--source', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--points', type=int, default=150)
-    parser.add_argument('--kind', choices=('coupler', 'wta-buffer'), default='coupler',
+    parser.add_argument('--kind', choices=('coupler', 'wta-buffer', 'pooling-buffer'), default='coupler',
                         help='Coupler paired X/Y export (default) or adaptive WTA Vin/Vout export.')
     parser.add_argument('--keep-first-rows', type=int, default=1,
                         help='Retain this many leading native rows; default preserves the original selection.')
     args = parser.parse_args()
-    if args.kind == 'wta-buffer':
+    if args.kind in ('wta-buffer', 'pooling-buffer'):
         if args.keep_first_rows != 1:
             parser.error('--keep-first-rows is only supported for coupler exports')
-        manifest = export_buffer_bank(args.source, args.output, args.points)
+        manifest = export_buffer_bank(args.source, args.output, args.points,
+                                     kind=args.kind.replace('-', '_'))
     else:
         manifest = export_bank(args.source, args.output, args.points,
                                keep_first_rows=args.keep_first_rows)

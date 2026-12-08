@@ -1,5 +1,11 @@
 # Source with argument ft or eval. Empty arrays preserve non-TC callers.
 TC_ARGS=()
+POOLING_MODE_ARGS=()
+for pooling_key in MEASURED_POOLING_MODE POOLING_BUFFER_SOURCE; do
+  if [[ -n "${!pooling_key:-}" ]]; then
+    POOLING_MODE_ARGS+=("--${pooling_key,,}" "${!pooling_key}")
+  fi
+done
 if [[ "${TC_NONIDEALITIES:-false}" == true ]]; then
   source "$(dirname "${BASH_SOURCE[0]}")/tc_hardware_defaults.sh" "$1"
   export MC_RELU_MONTE_CARLO_SOURCE="${MC_RELU_MONTE_CARLO_SOURCE:-0906_RELU_Voltage}"
@@ -100,4 +106,5 @@ if [[ "${TC_NONIDEALITIES:-false}" == true ]]; then
   else
     echo 'TC stage must be ft or eval' >&2; return 2
   fi
+  TC_ARGS+=("${POOLING_MODE_ARGS[@]}")
 fi

@@ -667,6 +667,8 @@ def main():
     state_dict = (
         checkpoint.get("net", checkpoint)
         if checkpoint is not None else None)
+    from measured_pooling import resolve_pooling_args
+    resolve_pooling_args(args, checkpoint=checkpoint)
     checkpoint_weight_format = (
         checkpoint.get("checkpoint_weight_format")
         if isinstance(checkpoint, dict) else None)
@@ -836,7 +838,13 @@ def main():
                 curve_seed=args.nonlinear_R_curve_seed)
             for wrapper in wrappers[1:]:
                 wrapper.install_nonlinear_R_training_package(package)
-        if args.enable_measured_pooling and not args.physical_pretraining and args.tc_feedforward:
+        if (args.enable_measured_pooling and not args.physical_pretraining
+                and args.measured_pooling_mode == 'buffer'):
+            from measured_pooling import buffer_pooling_options
+            configure_feedforward_measured_pooling(model, enable_nonideality=True,
+                seed=args.nonlinear_R_curve_seed, corner_range=args.nonlinear_R_corner_range,
+                **buffer_pooling_options(args))
+        elif args.enable_measured_pooling and not args.physical_pretraining and args.tc_feedforward:
             from tc_feedforward_cli import configure_pooling
             configure_pooling(model, args)
         elif args.enable_measured_pooling and not args.physical_pretraining:

@@ -84,6 +84,23 @@ def test_normal_checkpoint_branch_does_not_enable_full_recovery():
     assert trainer.recovery_checkpoint == '/tmp/source_latest_ckpt.pth'
 
 
+@pytest.mark.parametrize('current', ['resistive', 'buffer'])
+def test_pooling_recovery_mode_metadata_and_guard(tmp_path, current):
+    trainer = make_trainer(tmp_path)
+    trainer.model._measured_pooling_config = {'mode': 'buffer', 'buffer_source': 'my_bank'}
+    trainer.recovery_config = {'measured_pooling_mode': 'buffer', 'pooling_buffer_source': 'my_bank'}
+    save_latest(trainer, 1, dict.fromkeys(HISTORY, None))
+    assert torch.load(latest_path(trainer), weights_only=False)['measured_pooling'] == trainer.model._measured_pooling_config
+    resumed = make_trainer(tmp_path)
+    resumed.recovery_checkpoint = latest_path(trainer)
+    resumed.recovery_config = {'measured_pooling_mode': current, 'pooling_buffer_source': 'my_bank'}
+    if current == 'resistive':
+        with pytest.raises(ValueError, match='unchanged measured_pooling_mode'):
+            restore_latest(resumed)
+    else:
+        assert restore_latest(resumed)[0] == 1
+
+
 def test_exact_recovery_preserves_saved_recipe_and_model_directory(tmp_path):
     from scripts.resume_local_ode_training import configure_exact_recovery
 

@@ -162,7 +162,14 @@ def configure_ft_corner_coupled_sampling(
         package["ft_corner_coupled_sampler"] = sampler
         participants.append("nonlinear-R")
 
-    from measured_pooling import MeasuredAvgPool2d
+    from measured_pooling import BufferedAvgPool2d, MeasuredAvgPool2d
+    for pool in (module for module in model.modules() if isinstance(module, BufferedAvgPool2d)):
+        if pool._allowed_curve_indices is not None:
+            raise ValueError('Corner-coupled FT requires the full 45-corner pooling buffer bank')
+        pool._ft_corner_coupled_sampler = sampler
+        pool._ft_corner_curve_indices = _validated_mc45_mapping(
+            pool._ft_corner_curve_indices, 'pooling-buffer')
+        participants.append('pooling-buffer')
     for pool in (module for module in model.modules()
                  if isinstance(module, MeasuredAvgPool2d) and
                  module.enable_nonideality):

@@ -40,6 +40,8 @@ def optional_bool(value):
 def parse_args():
     from resistance_guard import add_argument
     p = argparse.ArgumentParser()
+    from measured_pooling import add_pooling_args
+    add_pooling_args(p)
     from final_linear import add_final_head_args
     add_final_head_args(p)
     from wta import add_wta_args
@@ -219,6 +221,8 @@ def run_corner(args, corner, relu_indices):
     from final_linear import HEAD_DEFAULTS
     from wta import wta_cli_args
     command.extend(wta_cli_args(args))
+    from measured_pooling import pooling_cli_args
+    command.extend(pooling_cli_args(args))
     for key in ('final_head_type', *HEAD_DEFAULTS):
         value = getattr(args, key, None)
         if value is not None:

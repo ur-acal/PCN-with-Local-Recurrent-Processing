@@ -5,6 +5,8 @@ from checkpoint_memory_profiler import parse_checkpoint_ode_rhs_portion
 
 
 def add_arguments(parser):
+    from measured_pooling import add_pooling_args
+    add_pooling_args(parser)
     parser.add_argument('--tc_empirical_curve_bank', default=None)
     if '--nonlinear_R_curve_sampling' not in parser._option_string_actions:
         parser.add_argument('--nonlinear_R_curve_sampling',
@@ -95,6 +97,12 @@ def initialize_args(args):
 
 
 def configure_pooling(model, args):
+    if getattr(args, 'measured_pooling_mode', None) == 'buffer':
+        from measured_pooling import configure_feedforward_measured_pooling, buffer_pooling_options
+        return configure_feedforward_measured_pooling(model, enable_nonideality=True,
+            seed=args.nonlinear_R_curve_seed,
+            corner_range=getattr(args, 'nonlinear_R_corner_range', 'all'),
+            **buffer_pooling_options(args, evaluation=hasattr(args, 'checkpoint')))
     from tc_empirical import is_npz_bank
     if (getattr(args, 'nonlinear_R_curve_sampling', 'multivariate_gaussian') == 'empirical_with_replacement'
             and not is_npz_bank(getattr(args, 'tc_empirical_curve_bank', None))):

@@ -199,6 +199,7 @@ echo "Measured activation: pretrain=${ENABLE_PRETRAIN_MEASURED_ACTIVATION}, pret
 ENABLE_MEASURED_POOLING="${ENABLE_MEASURED_POOLING:-false}"
 FT_MEASURED_POOLING_ARGS=(
   --enable_measured_pooling "${ENABLE_MEASURED_POOLING}"
+  "${POOLING_MODE_ARGS[@]}"
 )
 FT_CORNER_COUPLED_SAMPLING_ARGS=(
   --ft_corner_coupled_sampling "${FT_CORNER_COUPLED_SAMPLING}"
@@ -643,6 +644,7 @@ eval_one_combo_model() {
       --full_45_corner_enable_spin_variation true \
       --full_45_corner_enable_measured_activation true \
       --full_45_corner_enable_measured_pooling "${ENABLE_MEASURED_POOLING}" \
+      "${POOLING_MODE_ARGS[@]}" \
       --full_45_corner_enable_nonlinear_R true \
       --full_45_corner_enable_diff_mismatch false \
       --full_45_corner_enable_summing_current_noise true \

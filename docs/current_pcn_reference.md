@@ -733,6 +733,57 @@ each: FS_V0_T0 as the adverse corner and FS_V2_T1 as the average corner. Reporti
 both avoids using the previously pinned FS_V2_T1 result alone as an overly
 optimistic representation of corner robustness.
 
+### Opt-in ideal average pooling plus measured output buffer
+
+The default remains the existing resistance-based measured pooling. To test
+the alternative without changing other hardware settings, add:
+
+```bash
+export ENABLE_MEASURED_POOLING=true
+export MEASURED_POOLING_MODE=buffer
+export POOLING_BUFFER_SOURCE=hardware_data/mc_45_corners/pooling_buffer_200
+```
+
+Python equivalents: `--measured_pooling_mode {resistive,buffer}` and
+`--pooling_buffer_source PATH`. Omitted settings inherit checkpoint metadata;
+fresh models and old checkpoints without metadata use `resistive`.
+The existing master enable flag still controls whether pooling nonideality runs.
+Use distinct experiment/output names for this intentional hardware change.
+
+This mode computes ideal average pooling, then applies one independently
+sampled empirical buffer per output channel/spatial site, shared across batch
+items. It covers PCN intermediate pools and GAP, and the existing feedforward
+global/main/shortcut pooling sites. No buffer is added during pretraining.
+FT uses the existing corner coordinator; without coupling it samples the
+configured all-corner bank. Validation retains its original sampling lifetime.
+MC45 inherits the network corner from the existing case/coupler selection,
+with no separate corner argument. All-bank TC evaluation retains all-bank
+sampling; feedforward q selection uses the FT sampling protocol rather than
+requiring a fixed evaluation corner. Contradictory explicit corner selections
+still raise an error. Curves are fixed throughout an ordinary evaluation
+trial, sampled with replacement, and redrawn next trial.
+
+For physical pooled voltage `p`, selected curve `B`, and that curve's supply `S`:
+`u = clamp(p + S/2, 0, S)`;
+`y = clamp(clamp(B(u), 0, S) - S/2, -v_dd, v_dd)`.
+There is no gain/normalization or resistance weighting. The separately passed
+model `v_dd` is deliberately retained for now; making all model rails follow
+the actual corner supply is a separate future change. V0/V1/V2 supplies are
+1.176/1.200/1.224 V, and T0/T1/T2 are -20/25/85 C.
+
+The original `pooling_buffer` folder is unchanged. `pooling_buffer_200` retains
+200 adaptive native rows per file, 100 curves per corner, all 45 corners.
+Its manifest records selected rows, source/output hashes and interpolation
+errors (maximum across all curves: approximately 13 microvolts).
+Regenerate into a new, nonexistent output directory with the existing utility:
+
+```bash
+python diagnostic_scripts/downsample_coupler_bank.py \
+  --kind pooling-buffer --points 200 \
+  --source hardware_data/mc_45_corners/pooling_buffer \
+  --output hardware_data/mc_45_corners/pooling_buffer_200
+```
+
 ### Provisional severe corner-interaction diagnostic (2026-10-07)
 
 The previous rerun C36→72, 8:10 checkpoint showed a severe interaction between

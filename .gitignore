@@ -53,6 +53,9 @@ hw_validation_data/
 # Full-resolution backup; keep the adaptive Buffer bank and its manifest.
 /hardware_data/mc_45_corners/wta/Buffer_raw/
 
+# Full-resolution pooling-buffer source; keep the adaptive 200-point runtime bank.
+/hardware_data/mc_45_corners/pooling_buffer/
+
 # Downloaded model initialization weights and local backup/download artifacts
 pretrained/official/
 *.orig

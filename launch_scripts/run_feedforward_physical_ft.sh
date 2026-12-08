@@ -161,6 +161,9 @@ cmd=(
   --print_only "${PRINT_ONLY:-false}"
 )
 cmd+=("${INPUT_PREPROCESS_ARGS[@]}")
+for pooling_key in MEASURED_POOLING_MODE POOLING_BUFFER_SOURCE; do
+  [[ -z "${!pooling_key:-}" ]] || cmd+=("--${pooling_key,,}" "${!pooling_key}")
+done
 
 if [[ -n "${WRN_DEPTH:-}" ]]; then
   cmd+=(--wrn_depth "${WRN_DEPTH}")

@@ -298,6 +298,11 @@ def parse_args():
     from tc_cli import add_tc_arguments, resolve_eval_batch_limit, validate_tc
     add_tc_arguments(parser)
     args = parser.parse_args()
+    pooling_checkpoint = os.path.join(args.model_dir, args.model_name,
+        args.model_name + '_{}_ckpt.pth'.format(args.ckpt))
+    if os.path.isfile(pooling_checkpoint):
+        from measured_pooling import resolve_pooling_args
+        resolve_pooling_args(args, checkpoint_path=pooling_checkpoint)
     resolve_eval_batch_limit(args)
     validate_tc(args, inference=True)
     return args
@@ -542,6 +547,10 @@ def run_validation_data_gen(args, test_dataloader, ckpt_path, pc_conv, device):
     logging.warning("Model output channels: {}".format(net_.ocs))
     logging.warning("Model pooling layers: {}".format(net_.max_pool))
 
+    if getattr(args, 'measured_pooling_mode', None) == 'buffer':
+        from measured_pooling import configure_pcn_pooling_from_args
+        configure_pcn_pooling_from_args(net_, saved_wrappers['wrappers'], args,
+                                        seed=args.nonlinear_R_curve_seed)
     valid_ins = Validator(model=net_,
                           expanded_weight_dir=os.path.join(args.expanded_w_dir, args.model_name,
                                                            args.ode_wrapper, "{}b".format(args.w_bits)),
@@ -675,12 +684,17 @@ def run_test_only(args, test_dataloader, ckpt_path, pc_conv, device, return_net=
                       "adapt_relu_offset": args.adapt_relu_offset,
                       # offset_eps None means using Johnson noise
                       "offset_eps": None, "w_perc": args.w_perc} if args.ode_wrapper is not None else None
+    saved_pooling_wrappers = {}
     net_ = load_and_prepare_model(model_path=ckpt_path, device=device, model_struct=PCNet,
                                   pc_conv_layer=pc_conv, data_parallel=False,
                                   noise_to_bn=True, noise_to_linear=True,
                                   fuse_bn=False, conv_only=args.conv_only, ode_params=ode_params,
-                                  ode_wrapper_params=wrapper_params,
+                                  ode_wrapper_params=wrapper_params, wrappers=saved_pooling_wrappers,
                                   **noisy_params)
+    if getattr(args, 'measured_pooling_mode', None) == 'buffer':
+        from measured_pooling import configure_pcn_pooling_from_args
+        configure_pcn_pooling_from_args(net_, saved_pooling_wrappers['wrappers'], args,
+                                        seed=args.nonlinear_R_curve_seed)
     logging.warning("Model Total number of parameters: {}M".format(sum(p.numel() for p in net_.parameters()) / 1e6))
     logging.warning("Model input channels: {}".format(net_.ics))
     logging.warning("Model output channels: {}".format(net_.ocs))
@@ -752,6 +766,8 @@ def run_ode_inference(linear_study=None):
     from input_preprocessing import resolve_student_normalization
     ckpt_path = os.path.join(args.model_dir, args.model_name,
                             args.model_name + "_{}_ckpt.pth".format(args.ckpt))
+    from measured_pooling import resolve_pooling_args
+    resolve_pooling_args(args, checkpoint_path=ckpt_path)
     args.normalize_student_input = resolve_student_normalization(
         ckpt_path, args.normalize_student_input)
     logging.warning('Student RGB input normalization: %s', args.normalize_student_input)
@@ -1058,38 +1074,9 @@ def run_ode_inference(linear_study=None):
                                 pooling_seed = args.nonlinear_R_curve_seed
                                 if pooling_seed is not None:
                                     pooling_seed += t
-                            pooling_curve_path = (args.measured_pooling_curve_path
-                                if args.tc_nonidealities else args.nonlinear_R_table)
-                            pooling_curve_gaussian = None
-                            if (not args.tc_nonidealities and args.nonlinear_R_curve_sampling ==
-                                    "multivariate_gaussian"):
-                                pooling_curve_path = None
-                                pooling_curve_gaussian = next((
-                                    wrapper.nonlinear_R_curve_gaussian
-                                    for wrapper in saved_wrappers["wrappers"]
-                                    if wrapper.nonlinear_R_curve_gaussian is not None
-                                ), None)
-                                if pooling_curve_gaussian is None:
-                                    raise ValueError(
-                                        "Gaussian measured pooling requires "
-                                        "nonlinear_R Gaussian curve sampling.")
-                            pooling_kwargs = dict(curve_path=pooling_curve_path,
-                                curve_gaussian=pooling_curve_gaussian, nominal_R=args.R,
-                                resistance_floor_ohms=args.resistance_floor_ohms)
-                            if args.tc_nonidealities:
-                                from tc_cli import pooling_options
-                                pooling_kwargs = pooling_options(args, saved_wrappers["wrappers"])
-                            configure_measured_pooling(
-                                net_, saved_wrappers["wrappers"],
-                                enable_nonideality=True,
-                                **pooling_kwargs,
-                                quantity=args.nonlinear_R_mc_quantity,
-                                curve_indices=nonlinear_R_curve_bank_indices,
-                                seed=pooling_seed,
-                                training_curve_mode=(args.nonlinear_R_train_mode
-                                    if args.nonlinear_R_train_mode != "none" else
-                                    ("exact_curve" if args.tc_nonidealities else None)),
-                                corner_range=args.nonlinear_R_corner_range)
+                            from measured_pooling import configure_pcn_pooling_from_args
+                            configure_pcn_pooling_from_args(net_, saved_wrappers['wrappers'],
+                                args, seed=pooling_seed, curve_indices=nonlinear_R_curve_bank_indices)
                             logging.warning(
                                 "Measured physical-domain average pooling enabled.")
                         if args.test_expanded:

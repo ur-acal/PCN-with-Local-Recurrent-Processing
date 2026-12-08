@@ -79,6 +79,9 @@ cmd=(
 if [[ -n "${WRN_DEPTH:-}" ]]; then
   cmd+=(--wrn_depth "${WRN_DEPTH}")
 fi
+for pooling_key in MEASURED_POOLING_MODE POOLING_BUFFER_SOURCE; do
+  [[ -z "${!pooling_key:-}" ]] || cmd+=("--${pooling_key,,}" "${!pooling_key}")
+done
 if [[ -n "${WRN_FIRST_STAGE_CHANNELS:-}" ]]; then
   cmd+=(--wrn_first_stage_channels "${WRN_FIRST_STAGE_CHANNELS}")
 fi

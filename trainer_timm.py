@@ -1139,6 +1139,8 @@ class TrainerCiFarTimmStyle(TrainerCiFar):
         state['final_head'] = dict(type=getattr(self.model, 'final_head_type', 'old_ideal'),
                                    config=getattr(self.model, 'final_head_config', None))
         state['measured_activation_scope'] = getattr(self.model, 'measured_activation_scope', 'pc_only')
+        from measured_pooling import pooling_metadata
+        state['measured_pooling'] = pooling_metadata(self.model)
 
         has_weight_parametrizations = any(
             P.is_parametrized(module, "weight")

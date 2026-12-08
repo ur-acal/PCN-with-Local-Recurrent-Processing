@@ -23,7 +23,7 @@ def _runtime(model):
     # caches and transient per-forward tensors need not be serialized.
     names = {'_generator', '_gaussian_curve_samples', '_spin_factor_y',
              '_spin_factor_z', '_nonlinear_R_training_curve_indices',
-             '_compute_time_fixed_offsets'}
+             '_compute_time_fixed_offsets', '_curve_assignments'}
     modules = list(model.named_modules())
     from final_linear import AnalogLinear
     modules += [(name + '._circuit', module._circuit) for name, module in modules
@@ -61,6 +61,8 @@ def save_latest(trainer, epoch, history):
     state['final_head'] = dict(type=getattr(trainer.model, 'final_head_type', 'old_ideal'),
                                config=getattr(trainer.model, 'final_head_config', None))
     state['measured_activation_scope'] = getattr(trainer.model, 'measured_activation_scope', 'pc_only')
+    from measured_pooling import pooling_metadata
+    state['measured_pooling'] = pooling_metadata(trainer.model)
     if hasattr(trainer.model, 'init_args'):
         state['init_args'] = trainer.model.init_args
     if any('parametrizations.weight.original' in key for key in state['net']):
@@ -108,6 +110,12 @@ def restore_latest(trainer):
     # Recovery is continuation, not conversion into another physical stage.
     current = getattr(trainer, 'recovery_config', {})
     saved_config = recovery['config']
+    for key, default in (('measured_pooling_mode', 'resistive'),
+                         ('pooling_buffer_source', 'hardware_data/mc_45_corners/pooling_buffer_200')):
+        if key == 'pooling_buffer_source' and (current.get('measured_pooling_mode') or 'resistive') != 'buffer':
+            continue
+        if (current.get(key) or default) != (saved_config.get(key) or default):
+            raise ValueError(f'Full recovery requires unchanged {key}; use ordinary FT to change pooling')
     if current.get('tc_nonidealities', False) or current.get('tc_feedforward', False):
         if current.get('tc_curve_top_n', 0) != saved_config.get('tc_curve_top_n', 0):
             raise ValueError('Full recovery requires unchanged tc_curve_top_n')

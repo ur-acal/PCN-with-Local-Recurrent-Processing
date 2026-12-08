@@ -312,6 +312,8 @@ def evaluate_once(args):
         args.model_name, cfg, 100 if args.dataset == "cifar100" else 10)
     checkpoint = torch.load(
         args.checkpoint, map_location="cpu", weights_only=False)
+    from measured_pooling import resolve_pooling_args
+    resolve_pooling_args(args, checkpoint=checkpoint)
     args.normalize_student_input = resolve_student_normalization(
         args.checkpoint, getattr(args, 'normalize_student_input', None))
     print('Student RGB input normalization: {}'.format(args.normalize_student_input), flush=True)
@@ -427,7 +429,12 @@ def evaluate_once(args):
         for wrapper in wrappers[1:]:
             wrapper.install_nonlinear_R_inference_package(
                 nonlinear_R_package)
-    if args.enable_measured_pooling and args.tc_feedforward:
+    if args.enable_measured_pooling and args.measured_pooling_mode == 'buffer':
+        from measured_pooling import buffer_pooling_options
+        configure_feedforward_measured_pooling(model, enable_nonideality=True,
+            seed=args.nonlinear_R_curve_seed, corner_range=args.nonlinear_R_corner_range,
+            **buffer_pooling_options(args, evaluation=True))
+    elif args.enable_measured_pooling and args.tc_feedforward:
         from tc_feedforward_cli import configure_pooling
         configure_pooling(model, args)
     elif args.enable_measured_pooling:

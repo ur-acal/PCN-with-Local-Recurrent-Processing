@@ -149,6 +149,11 @@ def test_pulse_validation_trials_share_inputs_and_save_one_dictionary(tmp_path):
     import pickle
     import ode_inference as inference
     name = 'TIMMQAT_C100_1Layers_1.75TEnd_CiFAIR'
+    checkpoint = tmp_path / name / f'{name}_best_ckpt.pth'
+    checkpoint.parent.mkdir()
+    # The model loader is mocked below, but metadata resolution reads the
+    # source checkpoint independently, as it does in production.
+    torch.save({'measured_pooling': {'mode': 'resistive'}}, checkpoint)
     argv = ['inference', '--model_dir', str(tmp_path), '--model_name', name,
             '--ode_block', 'TogglePulseODEXInitFFFB', '--ode_wrapper', 'ToggleQATTester1State',
             '--pc_conv', 'PCConvReLU6', '--hw_validate', 'true', '--rec_full_traj', 'true',

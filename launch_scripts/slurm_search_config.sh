@@ -778,6 +778,11 @@ submit_chunk() {
   sbatch_exports+=",FUSE_MEASURED_ACTIVATION=${FUSE_MEASURED_ACTIVATION}"
   sbatch_exports+=",FUSE_TOGGLE_NONLINEAR_R_INPUT=${FUSE_TOGGLE_NONLINEAR_R_INPUT}"
   sbatch_exports+=",ENABLE_MEASURED_POOLING=${ENABLE_MEASURED_POOLING}"
+  for pooling_key in MEASURED_POOLING_MODE POOLING_BUFFER_SOURCE; do
+    if [[ -n "${!pooling_key:-}" ]]; then
+      sbatch_exports+=",${pooling_key}=${!pooling_key}"
+    fi
+  done
   sbatch_exports+=",ENABLE_PRETRAIN_MEASURED_ACTIVATION=${ENABLE_PRETRAIN_MEASURED_ACTIVATION}"
   sbatch_exports+=",SCALE_MEASURED_ACTIVATION=${SCALE_MEASURED_ACTIVATION}"
   sbatch_exports+=",ACTIVATION_CURVE_PATH=${ACTIVATION_CURVE_PATH}"

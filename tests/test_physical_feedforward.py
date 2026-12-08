@@ -2,7 +2,9 @@ import tempfile
 import copy
 import math
 
+import pytest
 import torch
+from torch import nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
@@ -35,6 +37,205 @@ from measured_pooling import (
     MeasuredAvgPool2d,
     configure_feedforward_measured_pooling,
 )
+
+
+@pytest.mark.parametrize('level', [0, 1, 2])
+def test_pooling_buffer_absolute_voltage_reference_and_gradient(level):
+    """Independent NumPy reference, including both physical and model clamps."""
+    import numpy as np
+    from measured_pooling import BufferedAvgPool2d
+    corner = f'FS_V{level}_T0'
+    pool = BufferedAvgPool2d(2, corner=corner, v_dd=.6, seed=1).double().eval()
+    inputs = torch.tensor([-.9, -.6, -.3, 0., .3, .6, .9], dtype=torch.float64)
+    x = inputs[:, None, None, None].expand(-1, 100, 2, 2).clone().requires_grad_()
+    selected = torch.tensor(pool._ft_corner_curve_indices[corner]).reshape(100, 1, 1)
+    pool._curve_assignments[(None, (100, 1, 1))] = selected
+    result = pool(x)
+    S = pool.buffer_supplies[selected.flatten()].numpy()
+    expected = np.column_stack([
+        np.clip(np.interp(np.clip(inputs.numpy()+s/2, 0, s),
+            pool.buffer_grid[i].numpy(), pool.buffer_values[i].numpy()), 0, s)-s/2
+        for i, s in zip(selected.flatten(), S)])
+    expected = np.clip(expected, -.6, .6)
+    np.testing.assert_allclose(result.detach().numpy()[:, :, 0, 0], expected, atol=1e-12)
+    result.sum().backward()
+    assert torch.isfinite(x.grad).all()
+    assert x.grad[0].abs().max() == 0 and x.grad[-1].abs().max() == 0
+    # At signed zero, averaging contributes 1/4 of the measured segment slope.
+    i = int(selected.flatten()[0]); grid = pool.buffer_grid[i].numpy()
+    values = pool.buffer_values[i].numpy(); query = S[0]/2
+    left = np.searchsorted(grid, query, side='right')-1
+    slope = (values[left+1]-values[left])/(grid[left+1]-grid[left])
+    assert float(x.grad[3, 0, 0, 0]) == pytest.approx(slope/4)
+
+
+def test_pooling_buffer_assignment_lifetime_sites_and_batch_sharing():
+    from measured_pooling import BufferedAvgPool2d
+    pool = BufferedAvgPool2d(2, corner='TT_V1_T1', seed=12).eval()
+    state = torch.random.get_rng_state()
+    x = torch.zeros(2, 8, 8, 8)
+    first = pool(x, pool_id=3)
+    assert torch.equal(first[0], first[1])
+    assert torch.equal(first[:1], pool(x[:1], pool_id=3))
+    assignment = pool._curve_assignments[(3, (8, 4, 4))].clone()
+    pool(x, pool_id=4)
+    assert not torch.equal(assignment, pool._curve_assignments[(4, (8, 4, 4))])
+    assert assignment.unique().numel() < assignment.numel()  # replacement
+    pool.reset_measured_pooling()
+    pool(x, pool_id=3)
+    assert not torch.equal(assignment, pool._curve_assignments[(3, (8, 4, 4))])
+    assert torch.equal(state, torch.random.get_rng_state())
+    pool.train()
+    pool(x, pool_id=3); before = pool._curve_assignments[(3, (8, 4, 4))].clone()
+    pool(x, pool_id=3)
+    assert not torch.equal(before, pool._curve_assignments[(3, (8, 4, 4))])
+
+
+def test_pooling_buffer_mixed_supply_and_coordinate_pullback():
+    from measured_pooling import BufferedAvgPool2d
+    pool = BufferedAvgPool2d(1, input_scale=.1, seed=3).eval()
+    indices = torch.tensor([pool._ft_corner_curve_indices[f'TT_V{v}_T1'][0] for v in range(3)])
+    pool._curve_assignments[(None, (3, 1, 1))] = indices.reshape(3, 1, 1)
+    result = pool(torch.zeros(2, 3, 1, 1))
+    reference = BufferedAvgPool2d(1, seed=3).eval()
+    reference._curve_assignments[(None, (3, 1, 1))] = indices.reshape(3, 1, 1)
+    torch.testing.assert_close(result, reference(torch.zeros(2, 3, 1, 1))/.1)
+    assert pool.buffer_supplies[indices].unique().numel() == 3
+    with pytest.raises(ValueError, match='Unknown pooling buffer corner'):
+        BufferedAvgPool2d(corner='BOGUS')
+
+
+def test_pooling_buffer_ft_coupling_and_validation_reset():
+    from ft_corner_sampling import configure_ft_corner_coupled_sampling
+    from measured_pooling import BufferedAvgPool2d
+    model = nn.Sequential(BufferedAvgPool2d(2, seed=9))
+    assert configure_ft_corner_coupled_sampling(model) == ('pooling-buffer',)
+    model(torch.zeros(2, 8, 8, 8))
+    corner = model._last_ft_corner_coupled_corner
+    pool = model[0]
+    assert set(next(iter(pool._curve_assignments.values())).flatten().tolist()).issubset(
+        pool._ft_corner_curve_indices[corner])
+    model.eval(); pool.reset_measured_pooling()
+    result = model(torch.zeros(2, 8, 8, 8))
+    assert model._last_ft_corner_coupled_corner is None
+    assignments = next(iter(pool._curve_assignments.values())).clone()
+    assert torch.equal(result, model(torch.zeros(2, 8, 8, 8)))
+    assert torch.equal(assignments, next(iter(pool._curve_assignments.values())))
+
+
+def test_pooling_buffer_metadata_defaults_and_explicit_override(monkeypatch):
+    import argparse
+    from measured_pooling import add_pooling_args, resolve_pooling_args
+    monkeypatch.delenv('MEASURED_POOLING_MODE', raising=False)
+    monkeypatch.delenv('POOLING_BUFFER_SOURCE', raising=False)
+    p = argparse.ArgumentParser(); add_pooling_args(p)
+    assert resolve_pooling_args(p.parse_args([])).measured_pooling_mode == 'resistive'
+    checkpoint = {'measured_pooling': {'mode': 'buffer', 'buffer_source': 'saved_bank'}}
+    args = resolve_pooling_args(p.parse_args([]), checkpoint=checkpoint)
+    assert (args.measured_pooling_mode, args.pooling_buffer_source) == ('buffer', 'saved_bank')
+    args = resolve_pooling_args(p.parse_args(['--measured_pooling_mode', 'resistive']), checkpoint)
+    assert args.measured_pooling_mode == 'resistive'
+
+
+@pytest.mark.parametrize('table', [
+    'hardware_data/mc_45_corners/coupler_low_volt_cascode',
+    'hardware_data/res_vs_vin_10k_150k.csv',
+])
+def test_pooling_buffer_all_bank_evaluation_preserves_strict_wta(table):
+    from types import SimpleNamespace
+    from measured_pooling import buffer_pooling_options
+    from wta import resolve_evaluation_corner
+    args = SimpleNamespace(v_dd=.6, nonlinear_R_table=table)
+    assert buffer_pooling_options(args, evaluation=True)['buffer_corner'] is None
+    with pytest.raises(ValueError, match='requires one corner'):
+        resolve_evaluation_corner(args)
+
+
+def test_pooling_buffer_evaluation_corner_and_selection_protocol():
+    from types import SimpleNamespace
+    from measured_pooling import buffer_pooling_options
+    args = SimpleNamespace(v_dd=.6, ablation_case_name='FS_V0_T0',
+        nonlinear_R_table='fs_-20_0.csv')
+    assert buffer_pooling_options(args, evaluation=True)['buffer_corner'] == 'FS_V0_T0'
+    args.nonlinear_R_table = 'fs_25_2.csv'
+    with pytest.raises(ValueError, match='corner mismatch'):
+        buffer_pooling_options(args, evaluation=True)
+    # FT-protocol q selection must not pin pools to an inference corner.
+    args.nonlinear_R_table = 'fs_-20_0.csv'
+    args.selection_training_hardware = True
+    assert buffer_pooling_options(args, evaluation=True)['buffer_corner'] is None
+
+
+@pytest.mark.parametrize('selection,tc,corner', [
+    (True, False, None), (False, True, None), (False, False, 'FS_V0_T0'),
+])
+def test_buffer_evaluator_all_bank_selection_and_corner_paths(
+        tmp_path, monkeypatch, selection, tc, corner):
+    import sys
+    from baseline import evaluate_physical_feedforward_cifar as evaluator
+    from measured_pooling import BufferedAvgPool2d
+    checkpoint = tmp_path / 'source.pth'
+    def build(*unused):
+        return CIFARResNet(depth=8, base_width=2, num_classes=100)
+    torch.save({'net': build().state_dict()}, checkpoint)
+    argv = ['eval', '--model_name', 'resnet44_cifar', '--checkpoint', str(checkpoint),
+        '--img_type', 'rgb', '--physical_level', '2', '--use_expanded_weights', 'false',
+        '--tc_feedforward', str(tc).lower(), '--nonlinear_R_train_mode', 'exact_curve',
+        '--enable_nonlinear_R', 'false', '--enable_measured_activation', 'false',
+        '--enable_measured_pooling', 'true', '--measured_pooling_mode', 'buffer',
+        '--enable_spin_variation', 'false', '--enable_summing_current_noise', 'false',
+        '--enable_coupler_noise', 'false', '--enable_dtc_nonideality', 'false',
+        '--enob', 'none', '--batch_size', '2', '--max_eval_batches', '1',
+        '--w_bits', '5', '--weight_quant_factor_bits', '-1',
+        '--selection_training_hardware', str(selection).lower(),
+        '--evaluation_split', 'train' if selection else 'test',
+        '--tc_method', 'euler', '--tc_num_steps', '1',
+        '--result_path', str(tmp_path / 'result')]
+    if corner:
+        argv += ['--nonlinear_R_table', 'hardware_data/mc_45_corners/coupler_low_volt_cascode/fs_-20_0.csv']
+    monkeypatch.setattr(sys, 'argv', argv)
+    args = evaluator.parse_args()
+    monkeypatch.setattr(evaluator, 'build_model', build)
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
+    inputs = torch.rand(2, 3, 8, 8)
+    loader = DataLoader(TensorDataset(inputs, torch.tensor([0, 1])), batch_size=2)
+    monkeypatch.setattr(evaluator, 'get_test_data', lambda **kw: loader)
+    monkeypatch.setattr(evaluator, 'get_bn_calibration_data', lambda **kw: loader)
+    configured = []
+    original = evaluator.configure_feedforward_measured_pooling
+    def configure(model, **kwargs):
+        result = original(model, **kwargs)
+        configured.extend(m for m in model.modules() if isinstance(m, BufferedAvgPool2d))
+        return result
+    monkeypatch.setattr(evaluator, 'configure_feedforward_measured_pooling', configure)
+    accuracy = evaluator.evaluate_once(args)
+    assert 0 <= accuracy <= 100
+    assert configured and all(pool.corner == corner for pool in configured)
+
+
+@pytest.mark.parametrize('family', ['toggle', 'tc'])
+@pytest.mark.parametrize('layout', ['shortcut', 'post_add'])
+def test_feedforward_pooling_buffer_scope_and_forward_backward(family, layout):
+    from measured_pooling import BufferedAvgPool2d
+    model = _TinyWideResNet().eval()
+    model.layer1 = nn.Sequential(WideBasicBlock(4, 8, 0., stride=2,
+        avgpool_downsample_shortcut=True, avgpool_main_downsample=layout == 'post_add'))
+    options = dict(physical_level=2, qat=True, R=50e3, C=500e-15,
+                   v_dd=.6, one_over_q=6, weight_quant_factor_bits=None)
+    if family == 'tc':
+        options.update(tc_options=dict(tc_method='euler', tc_num_steps=1))
+    convert_wide_resnet_to_physical(model, **options)
+    configure_feedforward_measured_pooling(model, enable_nonideality=True,
+        mode='buffer', buffer_corner='FS_V2_T1', v_dd=.6, seed=1)
+    pools = [m for m in model.modules() if isinstance(m, BufferedAvgPool2d)]
+    assert len(pools) == 2  # final GAP plus the layout's actual downsampling pool
+    model.train()
+    outputs = model(torch.rand(2, 4, 8, 8))
+    outputs.square().mean().backward()
+    assert outputs.shape == (2, 3)
+    assert model.fc.weight.grad is not None and torch.isfinite(model.fc.weight.grad).all()
+    for p in pools:
+        assert p._curve_assignments
 from physical_feedforward import (
     AveragedPhysicalBasicBlock,
     AveragedPhysicalCIFARBasicBlock,

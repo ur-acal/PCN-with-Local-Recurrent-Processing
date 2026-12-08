@@ -29,6 +29,64 @@ from train_ode_cifar import configure_unitless_measured_activation
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.parametrize('pulse', [False, True])
+def test_buffer_pooling_reaches_intermediate_and_gap_with_backward(pulse):
+    from measured_pooling import BufferedAvgPool2d
+    model = base_model(bias=False, measured_activation_scope='all')
+    model.max_pool = [True, False]
+    model, wrappers = physical(model, measured=True, pulse=pulse)
+    configure_measured_pooling(model, wrappers, enable_nonideality=True,
+        mode='buffer', buffer_corner='FS_V0_T0', v_dd=.5, seed=2)
+    assert isinstance(model.max_pool2d, BufferedAvgPool2d)
+    assert isinstance(model.global_avg_pool2d, BufferedAvgPool2d)
+    assert model.global_avg_pool2d.input_scale == 1.
+    outputs = model(torch.rand(2, 3, 4, 4))
+    outputs.square().mean().backward()
+    assert outputs.shape == (2, 3)
+    assert all(p.grad is not None and torch.isfinite(p.grad).all()
+               for n, p in model.named_parameters() if 'weight' in n)
+    assert not any('buffer_grid' in name for name in model.state_dict())
+
+
+def test_buffer_pooling_checkpoint_metadata_reload(tmp_path):
+    from measured_pooling import pooling_metadata, resolve_pooling_args
+    model = base_model(bias=False)
+    model, wrappers = physical(model, qat=False)
+    configure_measured_pooling(model, wrappers, enable_nonideality=True,
+                              mode='buffer', buffer_corner='FS_V2_T1', seed=2)
+    checkpoint = dict(net=base_model(bias=False).state_dict(),
+        init_args=model.init_args, net_type='PCNetNoBatchNorm',
+        measured_pooling=pooling_metadata(model))
+    path = tmp_path/'checkpoint.pth'; torch.save(checkpoint, path)
+    loaded = load_and_prepare_model(str(path), 'cpu', pc_conv_layer=PCConvReLU6,
+                                    fuse_bn=False, noise_to_bn=False, noise_to_linear=False)
+    assert loaded._measured_pooling_config == pooling_metadata(model)
+    args = resolve_pooling_args(SimpleNamespace(), checkpoint=torch.load(path, weights_only=False))
+    assert args.measured_pooling_mode == 'buffer'
+
+
+@pytest.mark.parametrize('two_state', [False, True])
+def test_buffer_pooling_tc_pcn_forward_backward(two_state):
+    from ode_pc import ODEXInitFFFB, S2NoisyIYAsXZAs0, QATWrapper1State, QATWrapper2State
+    from measured_pooling import BufferedAvgPool2d
+    model = base_model(bias=False)
+    model.max_pool = [True, False]
+    make_ode_block(model, ode_block=S2NoisyIYAsXZAs0 if two_state else ODEXInitFFFB,
+                   method='euler', t_end=.3, n_steps=3, tol=1e-4)
+    model, wrappers = wrap_ode_block(model,
+        ode_wrapper=QATWrapper2State if two_state else QATWrapper1State,
+        R=1e4, R_max=150e3, C=49e-15, v_dd=.1, one_over_q=1, w_bits=5,
+        thermal_noise=False, tc_nonidealities=True)
+    configure_measured_pooling(model, wrappers, enable_nonideality=True,
+        mode='buffer', buffer_corner='FS_V0_T0', seed=2)
+    outputs = model(torch.rand(2, 3, 4, 4))
+    outputs.square().mean().backward()
+    assert torch.isfinite(outputs).all()
+    assert isinstance(model.max_pool2d, BufferedAvgPool2d)
+    assert isinstance(model.global_avg_pool2d, BufferedAvgPool2d)
+    assert model.linear.weight.grad is not None and torch.isfinite(model.linear.weight.grad).all()
+
+
 def base_model(bias=True, measured_activation_scope="pc_only",
                pc_conv_layer=PCConvReLU6):
     torch.manual_seed(71)

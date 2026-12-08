@@ -117,12 +117,15 @@ report = dict(checkpoint=str(checkpoint), dense_control=a.dense, optimization=a.
               force_analog_head=a.force_analog_head)
 
 if a.toggle_pooling_curve_path:
-    original_configure_measured_pooling = entry.configure_measured_pooling
+    import measured_pooling as pooling
+    original_configure_measured_pooling = pooling.configure_measured_pooling
     def configure_measured_pooling(*args, **kwargs):
+        if kwargs.get('mode', 'resistive') != 'resistive':
+            raise ValueError('--toggle-pooling-curve-path requires resistive measured pooling')
         kwargs['curve_path'] = str(Path(a.toggle_pooling_curve_path).resolve())
         kwargs['curve_gaussian'] = None
         return original_configure_measured_pooling(*args, **kwargs)
-    entry.configure_measured_pooling = configure_measured_pooling
+    pooling.configure_measured_pooling = configure_measured_pooling
 current_targets = None
 total_correct = 0
 total_examples = 0
