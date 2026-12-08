@@ -53,11 +53,13 @@ def add_arguments(parser):
 
 
 def conversion_options(args):
+    from voltage_rails import options
+    rails = options(args, evaluation=hasattr(args, 'checkpoint'))
     if not args.tc_feedforward:
-        return {}
+        return rails
     if args.physical_level != 2:
         raise ValueError('TC uses normalized conductances (physical_level=2), never pulse-level weights.')
-    result = dict(tc_options={key: getattr(args, key) for key in (
+    result = dict(**rails, tc_options={key: getattr(args, key) for key in (
         'one_shot_conv', 'tc_method', 'tc_tol', 'tc_step_size', 'tc_num_steps',
         'tc_noise_reference_R', 'tc_covariance_table', 'tc_curve_sampling',
         'reuse_accepted_step_training', 'checkpoint_ode_rhs_training')})

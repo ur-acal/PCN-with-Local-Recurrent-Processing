@@ -292,6 +292,27 @@ class TCDisabledAuditTests(unittest.TestCase):
                '(ToggleODEXInitFFFB, TogglePulseODEXInitFFFB, TogglePulseBlkXInitFFFB)):')
         self.assertEqual(previous.count(old), 4, 'Pinned rail-bound branches changed')
         previous = previous.replace(old, new)
+        # Keep auditing every Toggle class, allowing only the exact rail-aware
+        # replacements. Fixed-mode numerical/gradient parity is checked below
+        # and in test_tc_dense_training, including native ReLUX variants.
+        previous = '\n'.join(ast.get_source_segment(previous, node)
+            for node in ast.parse(previous).body
+            if isinstance(node, ast.ClassDef) and node.name.startswith('Toggle'))
+        rail_fixes = [
+            ('v_dd = self.v_dd', 'v_dd = effective_rail(self.v_dd)', 1),
+            ('upper = self.v_dd', 'upper = None', 8),
+            ('upper = min(6 * self.q, self.v_dd)', 'upper = 6 * self.q', 8),
+            ('self.ode_block.act_fn = ReLUX(upper)',
+             'self.ode_block.act_fn = RailReLUX(self.v_dd, upper)', 2),
+            ('self.ode_block.act_fn.set_scale(upper)',
+             'self._set_rail_relu_scale(upper)', 2),
+            ('bound = min(self.q, self.v_dd)', 'bound = self.q', 4),
+            ('self.ode_block.act_fn = nn.Hardtanh(min_val=-bound, max_val=bound)',
+             'self.ode_block.act_fn = RailHardtanh(self.v_dd, cap=bound)', 4),
+        ]
+        for old, new, count in rail_fixes:
+            self.assertEqual(previous.count(old), count, 'Reviewed rail sites changed: ' + old)
+            previous = previous.replace(old, new)
         def classes(source):
             return {node.name:ast.dump(node,include_attributes=False)
                     for node in ast.parse(source).body

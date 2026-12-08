@@ -18,6 +18,7 @@ from functools import wraps
 from pc_model import PCNet
 from pc_conv import PCConv, PCConvNoisy, PCConvHardTanhLimit, PCConvHardTanhLimitNoisy, PCConvHardTanhNoisy, PCConvHardTanh
 from pc_conv import ReLUX, HardTanhByX
+from voltage_rails import effective_rail, physical_setup, RailHardtanh, RailReLUX
 from utils import (expand_weights_to_matrix, interpolate_R_eff,
                    load_mc_res_curve_bank, load_mc_res_curve_gaussian,
                    load_mc_res_training_curve_bank, load_res_vs_vin)
@@ -1436,7 +1437,7 @@ class ToggleAveragedPhysicalFFFB(ToggleBaseFFFB):
     def project_state(self, state):
         if not hasattr(self, "v_dd"):
             raise ValueError("Physical toggle blocks require wrapper-provided v_dd.")
-        v_dd = self.v_dd
+        v_dd = effective_rail(self.v_dd)
         return state.clamp(min=-v_dd, max=v_dd)
 
     def resolve_cycle_params(self, ref):
@@ -4204,7 +4205,7 @@ class ODEWrapper2State(WrapQuantizeW):
         self._patch_conv = hasattr(self.ode_block, "option_patch")
         if self._has_init_ode:
             self.original_make_z_fn = self.ode_block._make_z_ode_fn
-        self.proj_fn = nn.Hardtanh(min_val=-self.v_dd, max_val=self.v_dd)
+        self.proj_fn = RailHardtanh(self.v_dd)
         # Todo: What's the right eps_scale?
         # Pick sqrt(4 * k_B * T / R) / C
         if thermal_noise:
@@ -4231,9 +4232,10 @@ class ODEWrapper2State(WrapQuantizeW):
         _is_qat = ("QATWrapper" in self.__class__.__name__)
 
         if _is_qat:
-            return OutputQuantImpl.apply(x, self.v_dd, self.enob)
+            rail = effective_rail(self.v_dd)
+            return OutputQuantImpl.apply(x.clamp(-rail, rail), self.v_dd, self.enob).clamp(-rail, rail)
 
-        x = self.proj_fn(x)
+        x = self.proj_fn(x).clamp(-self.v_dd, self.v_dd)
         n_interval = 2 ** self.enob - 1
         if n_interval <= 0:
             return x
@@ -4296,9 +4298,9 @@ class ODEWrapper2State(WrapQuantizeW):
 
     def _scale_act_fn(self):
         if "relu6" in self.ode_block.act_fn.__class__.__name__.lower():
-            self.ode_block.act_fn = ReLUX(min(6 * self.beta, self.v_dd))
+            self.ode_block.act_fn = RailReLUX(self.v_dd, 6 * self.beta)
         elif "hardtanh" in self.ode_block.act_fn.__class__.__name__.lower():
-            self.ode_block.act_fn = nn.Hardtanh(min_val=-min(self.beta, self.v_dd), max_val=min(self.beta, self.v_dd))
+            self.ode_block.act_fn = RailHardtanh(self.v_dd, cap=self.beta)
 
     def transform(self, inner_fn):
         @wraps(inner_fn)
@@ -4404,9 +4406,9 @@ class QATTester2State(ODEWrapper2State):
     def _scale_act_fn(self):
         # Replace ReLU6 with clamp(x, 0, v_dd)
         if "relu6" in self.ode_block.act_fn.__class__.__name__.lower():
-            self.ode_block.act_fn = ReLUX(min(6 * self.beta, self.v_dd))
+            self.ode_block.act_fn = RailReLUX(self.v_dd, 6 * self.beta)
         elif "hardtanh" in self.ode_block.act_fn.__class__.__name__.lower():
-            self.ode_block.act_fn = nn.Hardtanh(min_val=-min(self.beta, self.v_dd), max_val=min(self.beta, self.v_dd))
+            self.ode_block.act_fn = RailHardtanh(self.v_dd, cap=self.beta)
 
 
 class QATWrapper2State(ODEWrapper2State):
@@ -4500,9 +4502,9 @@ class QATWrapper2State(ODEWrapper2State):
     def _scale_act_fn(self):
         # Replace ReLU6 with clamp(x, 0, v_dd)
         if "relu6" in self.ode_block.act_fn.__class__.__name__.lower():
-            self.ode_block.act_fn = ReLUX(min(6 * self.beta, self.v_dd))
+            self.ode_block.act_fn = RailReLUX(self.v_dd, 6 * self.beta)
         elif "hardtanh" in self.ode_block.act_fn.__class__.__name__.lower():
-            self.ode_block.act_fn = nn.Hardtanh(min_val=-min(self.beta, self.v_dd), max_val=min(self.beta, self.v_dd))
+            self.ode_block.act_fn = RailHardtanh(self.v_dd, cap=self.beta)
 
 
 class ODEWrapper1State(ODEWrapper2State):
@@ -4548,11 +4550,19 @@ class ODEWrapper1State(ODEWrapper2State):
     def _scale_act_fn(self):
         # ReLU6*beta_c
         if "relu6" in self.ode_block.act_fn.__class__.__name__.lower():
-            # self.ode_block.act_fn = ReLUX(min(6 * self.beta_c, self.v_dd))
-            self.ode_block.act_fn = ReLUX(self.v_dd)
+            # self.ode_block.act_fn = RailReLUX(self.v_dd, 6 * self.beta_c)
+            self.ode_block.act_fn = RailReLUX(self.v_dd)
         elif "hardtanh" in self.ode_block.act_fn.__class__.__name__.lower():
-            self.ode_block.act_fn = nn.Hardtanh(min_val=-min(self.beta_c, self.v_dd),
-                                                max_val=min(self.beta_c, self.v_dd))
+            self.ode_block.act_fn = RailHardtanh(self.v_dd, cap=self.beta_c)
+
+    def _set_rail_relu_scale(self, cap):
+        # Native ReLUX sites (e.g. PCConvReLU5) bypass the ReLU6 constructor
+        # conversion. Convert at the legacy dynamic-scale update, not earlier:
+        # tester/static branches must retain their original activation bound.
+        if not isinstance(self.ode_block.act_fn, RailReLUX):
+            self.ode_block.act_fn = RailReLUX(self.v_dd, cap)
+        else:
+            self.ode_block.act_fn.set_scale(cap)
 
     def transform(self, inner_fn):
         @wraps(inner_fn)
@@ -4662,12 +4672,11 @@ class QATWrapper1State(ODEWrapper1State):
         # ReLU6*beta_c
         act_fn_cls = self.ode_block.act_fn.__class__.__name__.lower()
         if "relu6" in act_fn_cls or "relux" in act_fn_cls:
-            # self.ode_block.act_fn.set_scale(min(6 * self.beta_c, self.v_dd))
-            self.ode_block.act_fn.set_scale(self.v_dd)
+            # self.ode_block.act_fn.set_scale(6 * self.beta_c)
+            self._set_rail_relu_scale(None)
         elif "hardtanh" in act_fn_cls:
             # Ignore hardtanh branch for now
-            self.ode_block.act_fn = nn.Hardtanh(min_val=-min(self.beta_c, self.v_dd),
-                                                max_val=min(self.beta_c, self.v_dd))
+            self.ode_block.act_fn = RailHardtanh(self.v_dd, cap=self.beta_c)
 
 
 class ToggleWrapper1State(ODEWrapper1State):
@@ -4710,18 +4719,18 @@ class ToggleWrapper1State(ODEWrapper1State):
             return
         if "relu6" in self.ode_block.act_fn.__class__.__name__.lower():
             if self.relu6_bound_mode == "rail":
-                upper = self.v_dd
+                upper = None
             elif isinstance(self.ode_block, (ToggleODEXInitFFFB, TogglePulseODEXInitFFFB, TogglePulseBlkXInitFFFB)):
                 if self.ode_block.odexinit_scaling_mode == "direct":
-                    upper = min(6 * self.q, self.v_dd)
+                    upper = 6 * self.q
                 else:
-                    upper = self.v_dd
+                    upper = None
             else:
-                upper = min(6 * self.q, self.v_dd)
-            self.ode_block.act_fn = ReLUX(upper)
+                upper = 6 * self.q
+            self.ode_block.act_fn = RailReLUX(self.v_dd, upper)
         elif "hardtanh" in self.ode_block.act_fn.__class__.__name__.lower():
-            bound = min(self.q, self.v_dd)
-            self.ode_block.act_fn = nn.Hardtanh(min_val=-bound, max_val=bound)
+            bound = self.q
+            self.ode_block.act_fn = RailHardtanh(self.v_dd, cap=bound)
 
     def _scale_act_fn_dynamically(self):
         if self.enable_measured_activation:
@@ -4729,18 +4738,18 @@ class ToggleWrapper1State(ODEWrapper1State):
         act_fn_cls = self.ode_block.act_fn.__class__.__name__.lower()
         if "relu6" in act_fn_cls or "relux" in act_fn_cls:
             if self.relu6_bound_mode == "rail":
-                upper = self.v_dd
+                upper = None
             elif isinstance(self.ode_block, (ToggleODEXInitFFFB, TogglePulseODEXInitFFFB, TogglePulseBlkXInitFFFB)):
                 if self.ode_block.odexinit_scaling_mode == "direct":
-                    upper = min(6 * self.q, self.v_dd)
+                    upper = 6 * self.q
                 else:
-                    upper = self.v_dd
+                    upper = None
             else:
-                upper = min(6 * self.q, self.v_dd)
-            self.ode_block.act_fn.set_scale(upper)
+                upper = 6 * self.q
+            self._set_rail_relu_scale(upper)
         elif "hardtanh" in act_fn_cls:
-            bound = min(self.q, self.v_dd)
-            self.ode_block.act_fn = nn.Hardtanh(min_val=-bound, max_val=bound)
+            bound = self.q
+            self.ode_block.act_fn = RailHardtanh(self.v_dd, cap=bound)
 
     def _patch(self):
         self._set_toggle_scale_values()
@@ -4797,18 +4806,18 @@ class ToggleQATWrapper1State(QATWrapper1State):
             return
         if "relu6" in self.ode_block.act_fn.__class__.__name__.lower():
             if self.relu6_bound_mode == "rail":
-                upper = self.v_dd
+                upper = None
             elif isinstance(self.ode_block, (ToggleODEXInitFFFB, TogglePulseODEXInitFFFB, TogglePulseBlkXInitFFFB)):
                 if self.ode_block.odexinit_scaling_mode == "direct":
-                    upper = min(6 * self.q, self.v_dd)
+                    upper = 6 * self.q
                 else:
-                    upper = self.v_dd
+                    upper = None
             else:
-                upper = min(6 * self.q, self.v_dd)
-            self.ode_block.act_fn = ReLUX(upper)
+                upper = 6 * self.q
+            self.ode_block.act_fn = RailReLUX(self.v_dd, upper)
         elif "hardtanh" in self.ode_block.act_fn.__class__.__name__.lower():
-            bound = min(self.q, self.v_dd)
-            self.ode_block.act_fn = nn.Hardtanh(min_val=-bound, max_val=bound)
+            bound = self.q
+            self.ode_block.act_fn = RailHardtanh(self.v_dd, cap=bound)
 
     def _scale_act_fn_dynamically(self):
         if self.enable_measured_activation:
@@ -4816,18 +4825,18 @@ class ToggleQATWrapper1State(QATWrapper1State):
         act_fn_cls = self.ode_block.act_fn.__class__.__name__.lower()
         if "relu6" in act_fn_cls or "relux" in act_fn_cls:
             if self.relu6_bound_mode == "rail":
-                upper = self.v_dd
+                upper = None
             elif isinstance(self.ode_block, (ToggleODEXInitFFFB, TogglePulseODEXInitFFFB, TogglePulseBlkXInitFFFB)):
                 if self.ode_block.odexinit_scaling_mode == "direct":
-                    upper = min(6 * self.q, self.v_dd)
+                    upper = 6 * self.q
                 else:
-                    upper = self.v_dd
+                    upper = None
             else:
-                upper = min(6 * self.q, self.v_dd)
-            self.ode_block.act_fn.set_scale(upper)
+                upper = 6 * self.q
+            self._set_rail_relu_scale(upper)
         elif "hardtanh" in act_fn_cls:
-            bound = min(self.q, self.v_dd)
-            self.ode_block.act_fn = nn.Hardtanh(min_val=-bound, max_val=bound)
+            bound = self.q
+            self.ode_block.act_fn = RailHardtanh(self.v_dd, cap=bound)
 
     def _patch(self):
         self._set_toggle_scale_values()
@@ -4923,11 +4932,10 @@ class ODEWrapper1StateWithX(ODEWrapper1State):
     def _scale_act_fn(self):
         # ReLU6*beta_c
         if "relu6" in self.ode_block.act_fn.__class__.__name__.lower():
-            self.ode_block.act_fn = ReLUX(min(6 * self.beta_c, self.v_dd))
-            # self.ode_block.act_fn = ReLUX(self.v_dd)
+            self.ode_block.act_fn = RailReLUX(self.v_dd, 6 * self.beta_c)
+            # self.ode_block.act_fn = RailReLUX(self.v_dd)
         elif "hardtanh" in self.ode_block.act_fn.__class__.__name__.lower():
-            self.ode_block.act_fn = nn.Hardtanh(min_val=-min(self.beta_c, self.v_dd),
-                                                max_val=min(self.beta_c, self.v_dd))
+            self.ode_block.act_fn = RailHardtanh(self.v_dd, cap=self.beta_c)
 
     def wrap_input(self, x):
         x = self.beta_c * x / (self.q / self.inp_scale)
@@ -5033,12 +5041,11 @@ class QATWrapper1StateWithX(ODEWrapper1StateWithX):
         # ReLU6*beta_c
         act_fn_cls = self.ode_block.act_fn.__class__.__name__.lower()
         if "relu6" in act_fn_cls or "relux" in act_fn_cls:
-            self.ode_block.act_fn.set_scale(min(6 * self.beta_c, self.v_dd))
-            # self.ode_block.act_fn.set_scale(self.v_dd)
+            self._set_rail_relu_scale(6 * self.beta_c)
+            # self.ode_block.act_fn.set_scale(None)
         elif "hardtanh" in act_fn_cls:
             # Ignore hardtanh branch for now
-            self.ode_block.act_fn = nn.Hardtanh(min_val=-min(self.beta_c, self.v_dd),
-                                                max_val=min(self.beta_c, self.v_dd))
+            self.ode_block.act_fn = RailHardtanh(self.v_dd, cap=self.beta_c)
 
 
 def make_ode_block(pc_net: PCNet, ode_block=ODEBlockPC, noise_level=0.0, method=None, t_end=None, tol=1e-3, ts_scale=1,
@@ -5080,6 +5087,7 @@ def make_ode_block(pc_net: PCNet, ode_block=ODEBlockPC, noise_level=0.0, method=
     return pc_net
 
 
+@physical_setup
 def wrap_ode_block(pc_net: PCNet, ode_wrapper=ODEWrapperRC, calib_path=None, R=1e5, C=49e-15, v_dd=1.0, one_over_q=10,
                    **kwargs):
     calib_res = [one_over_q for _ in range(pc_net.num_layers)]

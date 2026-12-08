@@ -2,6 +2,25 @@ import os
 import sys
 import types
 import unittest
+
+
+def test_checkpointed_rhs_retains_its_rail_across_outstanding_forwards():
+    import torch
+    from TorchDiffEqPack.odesolver.base import RHSCheckpointWrapper
+    from voltage_rails import RailHardtanh, rail_context, current_rail
+    projection = RailHardtanh(.1)
+    x = torch.tensor([.6], requires_grad=True)
+    y = torch.tensor([.6], requires_grad=True)
+    with rail_context(.588):
+        first = RHSCheckpointWrapper(lambda t, state: (projection(state[0]).square(),))
+        a = first(torch.tensor(0.), (x,))[0]
+    with rail_context(.612):
+        second = RHSCheckpointWrapper(lambda t, state: (projection(state[0]).square(),))
+        b = second(torch.tensor(0.), (y,))[0]
+    (a + b).sum().backward()
+    torch.testing.assert_close(x.grad, torch.zeros_like(x))
+    torch.testing.assert_close(y.grad, 2*y.detach())
+    assert current_rail() is None
 from unittest.mock import patch
 
 import torch

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+import pytest
 from unittest.mock import patch
 
 import torch
@@ -28,6 +29,74 @@ from utils import mc45_corner_ids, mc_training_curve_corner_indices
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(scope='module')
+def pre_rail_ode_pc():
+    """Load the reviewed colab_all implementation read-only, without checkout."""
+    import subprocess
+    import sys
+    import types
+    module = types.ModuleType('_pre_rail_ode_pc')
+    source = subprocess.check_output(
+        ['git', 'show', 'a1d63359e796dd7b69cf66ac3a25fefb358d2a38:ode_pc.py'],
+        cwd=Path(__file__).resolve().parents[1], text=True)
+    sys.modules[module.__name__] = module
+    try:
+        exec(compile(source, 'pre_rail:ode_pc.py', 'exec'), module.__dict__)
+        yield module
+    finally:
+        sys.modules.pop(module.__name__, None)
+
+
+@pytest.mark.parametrize('activation_bound', [5, 20])
+@pytest.mark.parametrize('bound_mode', ['scaled', 'rail'])
+@pytest.mark.parametrize('block_name,wrapper_name', [
+    ('ODEXInitFFFB', 'QATWrapper1State'),
+    ('ODEXInitFFFB', 'QATWrapper1StateWithX'),
+    ('ToggleODEXInitFFFB', 'ToggleQATWrapper1State'),
+    ('TogglePulseODEXInitFFFB', 'TogglePulseQATWrapper1State'),
+    ('ODEXInitFFFB', 'ODEWrapper1State'),
+    ('ODEXInitFFFB', 'ODEWrapper1StateWithX'),
+    ('ToggleODEXInitFFFB', 'ToggleWrapper1State'),
+    ('TogglePulseODEXInitFFFB', 'TogglePulseWrapper1State'),
+])
+def test_native_relux_fixed_outputs_and_gradients_match_pre_rail(
+        pre_rail_ode_pc, activation_bound, bound_mode, block_name, wrapper_name):
+    import ode_pc
+    from pc_conv import PCConvReLU5, PCConvReLU20
+    from voltage_rails import rail_context
+    results = []
+    for implementation in (pre_rail_ode_pc, ode_pc):
+        torch.manual_seed(14)
+        pc_cls = PCConvReLU5 if activation_bound == 5 else PCConvReLU20
+        pc = pc_cls(inp_chan=2, out_chan=2, kernel_size=1, padding=0,
+                    cls=2, bypass=False, tie_weights=False, tie_bp=False, layer_idx=0)
+        block = getattr(implementation, block_name)(pc_conv=pc, noise_level=0.,
+            method='dopri5', t_end=.3, tol=1e-6, sde_noise_type='addi',
+            odexinit_scaling_mode='direct')
+        wrapper = getattr(implementation, wrapper_name)(ode_block=block,
+            R=1e4, R_max=150e3, C=49e-15, k=1e4, v_dd=.1, state_bound=1.,
+            w_bits=5, thermal_noise=False, offset_eps=0.,
+            is_first=True, is_last=True, relu6_bound_mode=bound_mode)
+        x = torch.linspace(-.2, 1.4, 8).reshape(1, 2, 2, 2).requires_grad_()
+        with rail_context(None):
+            output = block(x)
+            gradients = torch.autograd.grad(output.square().sum(),
+                (x, *block.parameters()), allow_unused=True)
+            activation = block.act_fn(torch.tensor([-.1, .05, .2, 1.]))
+        results.append((output, activation, gradients))
+        if implementation is ode_pc and 'QATWrapper' in wrapper_name:
+            with rail_context(.588):
+                wrapper._scale_act_fn_dynamically()
+                assert 6/block.act_fn.scale == pytest.approx(.588)
+    old, new = results
+    for expected, actual in zip((old[0], old[1], *old[2]), (new[0], new[1], *new[2])):
+        if expected is None:
+            assert actual is None
+        else:
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+
 def make_block(two=False):
     torch.manual_seed(14)
     pc = PCConvReLU6(inp_chan=2, out_chan=2, kernel_size=1, padding=0,
@@ -45,6 +114,23 @@ def wrap(block, enabled=True, **kwargs):
     return cls(ode_block=block, tc_nonidealities=enabled, R=1e4, R_max=150e3,
                C=49e-15, k=1e3, v_dd=.1, state_bound=1., w_bits=5,
                thermal_noise=False, offset_eps=0., is_first=True, is_last=True, **kwargs)
+
+
+@pytest.mark.parametrize('two', [False, True])
+def test_tc_projection_has_separate_corner_rail_and_reference(two):
+    from voltage_rails import rail_context
+    wrapper = wrap(make_block(two), enabled=False)
+    q = wrapper.q
+    for rail in (.588, .6, .612):
+        with rail_context(rail):
+            x = torch.tensor([-.7, .7], requires_grad=True)
+            result = wrapper.proj_fn(x)
+            torch.testing.assert_close(result, torch.tensor([-rail, rail]))
+            assert wrapper.ode_block.option_aca['proj_fn'].max_val == rail
+            result.sum().backward()
+            torch.testing.assert_close(x.grad, torch.zeros_like(x))
+    assert wrapper.v_dd == .1 and wrapper.q == q
+    assert wrapper.proj_fn.max_val == .1
 
 
 def synthetic_package(block):

@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Iterable, Optional
 
 import torch
+from voltage_rails import effective_rail, physical_setup, RailHardtanh
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.nn.utils.parametrize as P
@@ -453,14 +454,16 @@ class AveragedPhysicalBasicBlock(ToggleAveragedPhysicalFFFB):
     def _finalize_block_output(self, out):
         if self.physical and not self._capture_dense_modules and self.enob is not None:
             if self.training:
-                out = OutputQuantImpl.apply(out, self.v_dd, int(self.enob))
+                rail = effective_rail(self.v_dd)
+                out = OutputQuantImpl.apply(out.clamp(-rail, rail), self.v_dd, int(self.enob)).clamp(-rail, rail)
             else:
                 intervals = (1 << int(self.enob)) - 1
                 if intervals > 0:
                     step = 2.0 * self.v_dd / intervals
                     out = (((out.clamp(-self.v_dd, self.v_dd) + self.v_dd) /
                             step).round() * step - self.v_dd)
-                    out = out.clamp(-self.v_dd, self.v_dd)
+                    rail = effective_rail(self.v_dd)
+                    out = out.clamp(-rail, rail)
         return out / self.output_scale
 
     def forward(self, x, layer_idx=None):
@@ -590,8 +593,7 @@ class FeedForwardPhysicalWrapper(WrapQuantizeW):
         self.weight_quant_factor_bits = block.weight_quant_factor_bits
         self.R = block.R
         self.R_max = self.R * self.q_hi
-        self.proj_fn = nn.Hardtanh(
-            min_val=-self.block.v_dd, max_val=self.block.v_dd)
+        self.proj_fn = RailHardtanh(self.block.v_dd)
         self.mul_mismatch_mode = "static_mismatch"
         # Parametrization registers each quantizer below its convolution.  A
         # plain lookup avoids registering the same module a second time here.
@@ -874,6 +876,7 @@ def _converted_shortcut(block):
     return shortcut
 
 
+@physical_setup
 def convert_wide_resnet_to_physical(
         model: nn.Module, activation_factory=None, **physical_kwargs):
     """Convert a registered two-convolution CIFAR ResNet/WRN in place.

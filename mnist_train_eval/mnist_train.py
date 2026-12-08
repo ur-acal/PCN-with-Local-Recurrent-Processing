@@ -21,6 +21,7 @@ def noise_options(args, seed):
 
 
 def pcn_wrapper_options(args, *, inference=False, seed=None):
+    from voltage_rails import options as rail_options
     from ode_pc import QATWrapper1State, QATWrapper2State, QATTester1State, QATTester2State
     seed = args.seed if seed is None else seed
     wrappers = (QATTester1State, QATTester2State) if inference else (QATWrapper1State, QATWrapper2State)
@@ -43,7 +44,7 @@ def pcn_wrapper_options(args, *, inference=False, seed=None):
         activation_curve_sharing='per_spin' if inference else 'per_model', activation_curve_seed=seed,
         activation_interpolation='piecewise_linear', activation_normalize_positive_endpoint=False,
         fuse_measured_activation=args.fuse_measured_activation,
-        **noise_options(args, seed))
+        **noise_options(args, seed), **rail_options(args, evaluation=inference))
 
 
 def configure_pcn_pooling(model, wrappers, args, seed):
@@ -68,6 +69,8 @@ def check_checkpoint(args, checkpoint, stage):
 
 
 def build_cnn(args, device, *, inference=False, checkpoint=None, seed=None):
+    from voltage_rails import resolve_args as resolve_rails
+    resolve_rails(args, checkpoint)
     from physical_feedforward import convert_wide_resnet_to_physical, iter_physical_wrappers
     from measured_activation import feedforward_measured_activation_factory, configure_feedforward_measured_activation
     seed = args.seed if seed is None else seed
@@ -76,7 +79,9 @@ def build_cnn(args, device, *, inference=False, checkpoint=None, seed=None):
     # complete model (including the newly registered quantizer buffers).
     model = timm.create_model(model_name(args), pretrained=False,
         in_chans=1, num_classes=10, final_dropout_rate=args.dropout)
+    from voltage_rails import options as rail_options
     model = convert_wide_resnet_to_physical(model, physical_level=2,
+        **rail_options(args, evaluation=inference),
         physical=physical, qat=False, R=args.R, C=args.C, v_dd=args.v_dd,
         one_over_q=args.one_over_q, w_bits=5, weight_quant_factor_bits=None,
         noise_level=0., enob=None, toggle_timing_mode='derived',
@@ -131,6 +136,8 @@ def build_cnn(args, device, *, inference=False, checkpoint=None, seed=None):
 
 
 def build_pcn(args, device, checkpoint=None):
+    from voltage_rails import resolve_args as resolve_rails, configure_model
+    resolve_rails(args, checkpoint)
     from pc_model import PCNetNoBatchNorm
     from pc_conv import PCConvReLU6
     from ode_pc import make_ode_block, wrap_ode_block, ODEXInitFFFB, S2NoisyIYAsXZAs0
@@ -142,6 +149,7 @@ def build_pcn(args, device, checkpoint=None):
         num_classes=10, pc_conv_layer=PCConvReLU6, avg_pooling=True,
         dropout=args.dropout, first_bn=False, stride=1, kernel_size=3,
         bias=False, tie_weights=False, tie_bp=False, bypass=False).to(device)
+    configure_model(model, dict(mode=args.voltage_rail_mode, supplies=args.corner_supply_voltages))
     block_cls = ODEXInitFFFB if args.tc_state == 1 else S2NoisyIYAsXZAs0
     model = make_ode_block(model, ode_block=block_cls, noise_level=0., method='dopri5',
         t_end=args.t_end, tol=args.tol, n_steps=5, offset_eps=0., sde_noise_type='add',

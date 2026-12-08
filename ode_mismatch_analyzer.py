@@ -1,5 +1,19 @@
 import torch
 import torch.nn.functional as F
+from functools import wraps
+
+from voltage_rails import corner_rail, metadata, rail_context
+
+
+def _with_model_rails(method):
+    """Direct layer calls bypass the root forward hook; retain its eval rail."""
+    @wraps(method)
+    def scoped(self, *args, **kwargs):
+        with rail_context(corner_rail(
+                metadata(self.model),
+                getattr(self.model, '_voltage_rail_corner', None))):
+            return method(self, *args, **kwargs)
+    return scoped
 
 
 class ODEMismatchAnalyzer:
@@ -49,6 +63,7 @@ class ODEMismatchAnalyzer:
     # ------------------------------------------------------------------
 
     @torch.no_grad()
+    @_with_model_rails
     def analyze_block(self, layer_idx, images=None):
         """
         Analyze one ODE block/layer.
@@ -85,6 +100,7 @@ class ODEMismatchAnalyzer:
         return results
 
     @torch.no_grad()
+    @_with_model_rails
     def get_input_to_layer(self, x, layer_idx):
         """
         Reproduce model.forward up to the input of PcConvs[layer_idx].
@@ -129,6 +145,7 @@ class ODEMismatchAnalyzer:
         return self._output_transform(block, ys[-1])
 
     @torch.no_grad()
+    @_with_model_rails
     def layerwise_forward(self, x):
         """
         Reproduce model.forward, but each ODE block is evaluated by the analyzer's
@@ -640,6 +657,7 @@ class ODEMismatchAnalyzer:
 
 
     @torch.no_grad()
+    @_with_model_rails
     def analyze_block_realistic(self, layer_idx, images=None):
         """
         Memory-friendly realistic noisy-prefix analysis for one layer.

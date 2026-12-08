@@ -14,6 +14,23 @@ from torch.utils.data import DataLoader, TensorDataset
 from training_recovery import HISTORY, latest_path, save_latest, restore_latest, remove_latest
 
 
+@pytest.mark.parametrize('changed', ['voltage_rail_mode', 'corner_supply_voltages'])
+def test_corner_rail_policy_is_saved_and_recovery_cannot_change_it(tmp_path, changed):
+    from voltage_rails import configure_model
+    trainer = make_trainer(tmp_path)
+    configure_model(trainer.model, dict(mode='corner', supplies='1.176:1.200:1.224'))
+    trainer.recovery_config = dict(voltage_rail_mode='corner', corner_supply_voltages='1.176:1.200:1.224')
+    save_latest(trainer, 1, dict.fromkeys(HISTORY, None))
+    saved = torch.load(latest_path(trainer), weights_only=False)
+    assert saved['voltage_rails'] == trainer.model._voltage_rail_config
+    resumed = make_trainer(tmp_path)
+    resumed.recovery_checkpoint = latest_path(trainer)
+    resumed.recovery_config = dict(trainer.recovery_config)
+    resumed.recovery_config[changed] = 'fixed' if changed == 'voltage_rail_mode' else '1:1.1:1.2'
+    with pytest.raises(ValueError, match='unchanged ' + changed):
+        restore_latest(resumed)
+
+
 class IdentityQuantizer(nn.Module):
     def forward(self, weight):
         return weight
@@ -124,6 +141,54 @@ def test_exact_recovery_preserves_saved_recipe_and_model_directory(tmp_path):
     assert config['activation_random_curve_sharing'] == 'per_layer'
     assert config['checkpoint_ode_rhs_portion'] == 4 / 22
     assert config['teacher_ckpt'] == '/saved/teacher.pth'
+
+
+@pytest.mark.parametrize('source', ['cli', 'env'])
+@pytest.mark.parametrize('field,value', [
+    ('voltage_rail_mode', 'fixed'),
+    ('corner_supply_voltages', '1:1.1:1.2'),
+])
+def test_exact_recovery_entrypoint_rejects_explicit_rail_changes(
+        tmp_path, monkeypatch, source, field, value):
+    import sys
+    from scripts import resume_local_ode_training as resume
+    for name in ('VOLTAGE_RAIL_MODE', 'CORNER_SUPPLY_VOLTAGES'):
+        monkeypatch.delenv(name, raising=False)
+    path = tmp_path/'model_latest_ckpt.pth'
+    torch.save({'epoch': 1, 'training_recovery': {'components': {},
+        'config': dict(num_epochs=2, voltage_rail_mode='corner',
+                       corner_supply_voltages='1.176:1.200:1.224')}}, path)
+    argv = ['resume', str(path), '--dry-run']
+    if source == 'env':
+        monkeypatch.setenv(field.upper(), value)
+    else:
+        argv.extend(('--' + field, value))
+    monkeypatch.setattr(sys, 'argv', argv)
+    with pytest.raises(ValueError, match='unchanged ' + field):
+        resume.main()
+
+
+@pytest.mark.parametrize('saved', [False, True])
+def test_exact_recovery_entrypoint_preserves_rails_and_cli_precedence(tmp_path, monkeypatch, saved):
+    import sys
+    from scripts import resume_local_ode_training as resume
+    config = dict(num_epochs=2)
+    if saved:
+        config.update(voltage_rail_mode='corner', corner_supply_voltages='1.176:1.200:1.224')
+    path = tmp_path/'model_latest_ckpt.pth'
+    torch.save({'epoch': 1, 'training_recovery': {'config': config, 'components': {}}}, path)
+    mode = 'corner' if saved else 'fixed'
+    monkeypatch.setenv('VOLTAGE_RAIL_MODE', 'fixed' if saved else 'corner')
+    monkeypatch.setenv('CORNER_SUPPLY_VOLTAGES', '1:1.1:1.2')
+    monkeypatch.setattr(sys, 'argv', ['resume', str(path), '--voltage_rail_mode', mode,
+        '--corner_supply_voltages', '1.176:1.2:1.224'])
+    seen = []
+    monkeypatch.setattr(resume.training, 'main', lambda: seen.append(resume.training.get_args()))
+    monkeypatch.setattr(resume.training, 'get_args', resume.training.get_args)
+    monkeypatch.setattr(resume.training, 'get_model_name', resume.training.get_model_name)
+    resume.main()
+    assert seen[0].voltage_rail_mode == mode
+    assert seen[0].corner_supply_voltages == '1.176:1.2:1.224'
 
 
 @pytest.mark.parametrize('saved,current', [(True, False), (False, True), (None, True), (True, None)])

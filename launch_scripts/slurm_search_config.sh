@@ -778,7 +778,7 @@ submit_chunk() {
   sbatch_exports+=",FUSE_MEASURED_ACTIVATION=${FUSE_MEASURED_ACTIVATION}"
   sbatch_exports+=",FUSE_TOGGLE_NONLINEAR_R_INPUT=${FUSE_TOGGLE_NONLINEAR_R_INPUT}"
   sbatch_exports+=",ENABLE_MEASURED_POOLING=${ENABLE_MEASURED_POOLING}"
-  for pooling_key in MEASURED_POOLING_MODE POOLING_BUFFER_SOURCE; do
+for pooling_key in MEASURED_POOLING_MODE POOLING_BUFFER_SOURCE VOLTAGE_RAIL_MODE CORNER_SUPPLY_VOLTAGES; do
     if [[ -n "${!pooling_key:-}" ]]; then
       sbatch_exports+=",${pooling_key}=${!pooling_key}"
     fi

@@ -39,8 +39,9 @@ from measured_pooling import (
 )
 
 
+@pytest.mark.parametrize('corner_rails', [False, True])
 @pytest.mark.parametrize('level', [0, 1, 2])
-def test_pooling_buffer_absolute_voltage_reference_and_gradient(level):
+def test_pooling_buffer_absolute_voltage_reference_and_gradient(level, corner_rails):
     """Independent NumPy reference, including both physical and model clamps."""
     import numpy as np
     from measured_pooling import BufferedAvgPool2d
@@ -50,13 +51,16 @@ def test_pooling_buffer_absolute_voltage_reference_and_gradient(level):
     x = inputs[:, None, None, None].expand(-1, 100, 2, 2).clone().requires_grad_()
     selected = torch.tensor(pool._ft_corner_curve_indices[corner]).reshape(100, 1, 1)
     pool._curve_assignments[(None, (100, 1, 1))] = selected
-    result = pool(x)
+    from voltage_rails import rail_context
+    rail = (1.176, 1.2, 1.224)[level]/2 if corner_rails else .6
+    with rail_context(rail if corner_rails else None):
+        result = pool(x)
     S = pool.buffer_supplies[selected.flatten()].numpy()
     expected = np.column_stack([
         np.clip(np.interp(np.clip(inputs.numpy()+s/2, 0, s),
             pool.buffer_grid[i].numpy(), pool.buffer_values[i].numpy()), 0, s)-s/2
         for i, s in zip(selected.flatten(), S)])
-    expected = np.clip(expected, -.6, .6)
+    expected = np.clip(expected, -rail, rail)
     np.testing.assert_allclose(result.detach().numpy()[:, :, 0, 0], expected, atol=1e-12)
     result.sum().backward()
     assert torch.isfinite(x.grad).all()
@@ -160,6 +164,8 @@ def test_pooling_buffer_evaluation_corner_and_selection_protocol():
     args.nonlinear_R_table = 'fs_25_2.csv'
     with pytest.raises(ValueError, match='corner mismatch'):
         buffer_pooling_options(args, evaluation=True)
+    args.voltage_rail_mode = 'corner'
+    assert buffer_pooling_options(args, evaluation=True)['buffer_corner'] == 'FS_V0_T0'
     # FT-protocol q selection must not pin pools to an inference corner.
     args.nonlinear_R_table = 'fs_-20_0.csv'
     args.selection_training_hardware = True

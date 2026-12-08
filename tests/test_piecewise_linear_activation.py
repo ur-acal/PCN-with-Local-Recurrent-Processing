@@ -128,6 +128,29 @@ def test_piecewise_linear_gradient_is_local_segment_slope(tmp_path):
         atol=1e-6, rtol=1e-6)
 
 
+@pytest.mark.parametrize('device', ['cpu', 'cuda'])
+@pytest.mark.parametrize('fused', [False, True])
+def test_corner_rail_cached_during_inference_supports_later_backward(tmp_path, device, fused):
+    if device == 'cuda' and not torch.cuda.is_available():
+        pytest.skip('CUDA unavailable')
+    from voltage_rails import _rail_tensor, rail_context
+    _rail_tensor.cache_clear()
+    try:
+        activation = PiecewiseLinearActivation(
+            _write_curve(tmp_path), v_dd=.1, corner='TT',
+            fuse_measured_activation=fused).to(device)
+        with torch.inference_mode(), rail_context(.588):
+            activation(torch.tensor([.05], device=device))
+        cached = _rail_tensor(.588, activation.v_dd.device, torch.float32)
+        assert not torch.is_inference(cached)
+        x = torch.tensor([.05], device=device, requires_grad=True)
+        with rail_context(.588):
+            activation(x).sum().backward()
+        torch.testing.assert_close(x.grad, x.new_tensor([.6]))
+    finally:
+        _rail_tensor.cache_clear()
+
+
 @pytest.mark.skipif(
     not torch.cuda.is_available() or triton is None,
     reason="CUDA and Triton are required for fused activation")

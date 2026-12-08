@@ -161,7 +161,7 @@ cmd=(
   --print_only "${PRINT_ONLY:-false}"
 )
 cmd+=("${INPUT_PREPROCESS_ARGS[@]}")
-for pooling_key in MEASURED_POOLING_MODE POOLING_BUFFER_SOURCE; do
+for pooling_key in MEASURED_POOLING_MODE POOLING_BUFFER_SOURCE VOLTAGE_RAIL_MODE CORNER_SUPPLY_VOLTAGES; do
   [[ -z "${!pooling_key:-}" ]] || cmd+=("--${pooling_key,,}" "${!pooling_key}")
 done
 

@@ -21,6 +21,32 @@ COV = str(ROOT / 'hardware_data/mc_45_corners/CU_4500_r_vs_vin.csv')
 RELU = str(ROOT / 'hardware_data/mc_45_corners/0906_RELU_Voltage')
 
 
+@pytest.mark.parametrize('kind', ['cnn', 'state1', 'state2'])
+@pytest.mark.parametrize('checkpoint', [False, True])
+def test_actual_corner_coordinator_drives_rails_and_validation_fallback(kind, checkpoint):
+    from voltage_rails import configure_model, effective_rail
+    model = make_model(kind, checkpoint=checkpoint)
+    configure_model(model, dict(mode='corner', supplies='1.176:1.200:1.224'))
+    sampler = model._ft_corner_coupled_sampler
+    def select(corner):
+        sampler.active_corner = corner
+        model._last_ft_corner_coupled_corner = corner
+    seen = []
+    model.register_forward_pre_hook(lambda m, x: seen.append(effective_rail(.1)))
+    x = torch.full((2, 3, 8, 8) if kind == 'cnn' else (2, 2, 4, 4), .001)
+    for corner, rail in [('FS_V0_T0', .588), ('FS_V2_T1', .612)]:
+        sampler.sample = lambda corner=corner: select(corner)
+        output = model.train()(x)
+        assert seen[-1] == rail
+        # Normal microbatch gradient accumulation: backward each forward, then
+        # retain the accumulated parameter gradients for the optimizer step.
+        # Solve-local outstanding replay is tested in test_ode_rhs_checkpointing.
+        output.square().mean().backward()
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+    model.eval()(x)
+    assert seen[-1] == .1 and sampler.active_corner is None
+
+
 def make_model(kind, *, coupled=True, checkpoint=False, device='cpu'):
     torch.manual_seed(53)
     if kind == 'cnn':

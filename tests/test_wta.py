@@ -16,6 +16,42 @@ from wta import (AnalogHeadWTA, BUFFER_PATH, NoFeedbackWTA, WTAConfig,
                  sample_wta_histogram, load_wta_buffer_bank)
 
 
+@pytest.mark.parametrize('mode', ['ideal', 'nonideal'])
+@pytest.mark.parametrize('level,supply', [(0, 1.176), (1, 1.2), (2, 1.224)])
+def test_wta_uses_network_rail_without_stretching_its_buffer(mode, level, supply):
+    from final_linear import AnalogLinear
+    from voltage_rails import configure_model
+    head = AnalogLinear(3, 3).eval()
+    head.configure(physical=True, q=.1, v_dd=.6)
+    model = configure_model(nn.Sequential(head).eval(),
+        dict(mode='corner', supplies='1.176:1.200:1.224'), corner=f'FS_V{level}_T0')
+    parser = argparse.ArgumentParser(); add_wta_args(parser)
+    args = parser.parse_args(['--enable_wta', 'true', '--wta_mode', mode])
+    args.ablation_case_name = f'FS_V{level}_T0'
+    decoder = make_wta(model, args).decoder
+    assert decoder.supply == supply
+    assert decoder.config.assertion_fraction*decoder.supply == pytest.approx(.7*supply)
+    assert decoder.buffer_file == (BUFFER_PATH if mode == 'ideal' else load_wta_buffer_bank(args.ablation_case_name)[3])
+    result = decoder(torch.tensor([[-supply/2, supply/2, 0.]]))
+    assert result.state.min() >= 0 and result.state.max() <= supply
+
+
+def test_wta_rejects_restricted_fixed_bound_and_unsupported_corner_supply():
+    from final_linear import AnalogLinear
+    from voltage_rails import configure_model
+    head = AnalogLinear(3, 3).eval()
+    head.configure(physical=True, q=.1, v_dd=.1)
+    model = nn.Sequential(head).eval()
+    parser = argparse.ArgumentParser(); add_wta_args(parser)
+    args = parser.parse_args(['--enable_wta', 'true'])
+    with pytest.raises(ValueError, match='fixed v_dd=0.6'):
+        make_wta(model, args)
+    configure_model(model, dict(mode='corner', supplies='0.72:0.80:0.88'), corner='TT_V1_T1')
+    args.ablation_case_name = 'TT_V1_T1'
+    with pytest.raises(ValueError, match='does not support'):
+        make_wta(model, args)
+
+
 def test_defaults_cli_and_opt_in():
     parser = argparse.ArgumentParser()
     add_wta_args(parser)
@@ -431,6 +467,9 @@ def test_shared_corner_resolution_and_rejecting_mismatch():
     args.ablation_case_name='FS_V2_T1'
     with pytest.raises(ValueError,match='mismatch'):
         resolve_evaluation_corner(args)
+    args.voltage_rail_mode = 'corner'
+    assert resolve_evaluation_corner(args) == 'FS_V2_T1'
+    args.voltage_rail_mode = 'fixed'
     args.nonlinear_R_table='/bank/singleton.csv'
     assert resolve_evaluation_corner(args)=='FS_V2_T1'
     with pytest.raises(ValueError,match='no TT fallback'):
@@ -457,6 +496,18 @@ def test_shared_bank_corner_uses_existing_indices_and_rejects_ambiguous_selectio
                                   nonlinear_R_curve_bank_indices=indices)
         with pytest.raises(ValueError, match='no TT fallback'):
             resolve_evaluation_corner(args)
+
+
+def test_optional_custom_bank_fallback_does_not_weaken_required_wta_corner():
+    path = BUFFER_PATH.parents[2]/'coupler_low_volt_cascode_tt_representative_singleton.csv'
+    args = argparse.Namespace(nonlinear_R_table=path, nonlinear_R_curve_bank_indices=[0])
+    assert resolve_evaluation_corner(args, required=False) is None
+    with pytest.raises(ValueError, match='Cannot parse alternative CU column'):
+        resolve_evaluation_corner(args)
+    args.ablation_case_name = 'FS_V0_T0'
+    args.nonlinear_R_table = '/bank/ff_85_2.csv'
+    with pytest.raises(ValueError, match='mismatch'):
+        resolve_evaluation_corner(args, required=False)
 
 
 @pytest.mark.parametrize('count',[10,100])

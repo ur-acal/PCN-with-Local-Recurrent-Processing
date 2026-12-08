@@ -537,6 +537,9 @@ def run_validation_data_gen(args, test_dataloader, ckpt_path, pc_conv, device):
                       # offset_eps None means using Johnson noise
                       "offset_eps": None, "w_perc": args.w_perc} if args.ode_wrapper is not None else None
     saved_wrappers = {}
+    if wrapper_params is not None:
+        from voltage_rails import options as rail_options
+        wrapper_params.update(rail_options(args, evaluation=True))
     net_ = load_and_prepare_model(model_path=ckpt_path, device=device, model_struct=PCNet,
                                   pc_conv_layer=pc_conv, data_parallel=False,
                                   noise_to_bn=True, noise_to_linear=True,
@@ -685,6 +688,9 @@ def run_test_only(args, test_dataloader, ckpt_path, pc_conv, device, return_net=
                       # offset_eps None means using Johnson noise
                       "offset_eps": None, "w_perc": args.w_perc} if args.ode_wrapper is not None else None
     saved_pooling_wrappers = {}
+    if wrapper_params is not None:
+        from voltage_rails import options as rail_options
+        wrapper_params.update(rail_options(args, evaluation=True))
     net_ = load_and_prepare_model(model_path=ckpt_path, device=device, model_struct=PCNet,
                                   pc_conv_layer=pc_conv, data_parallel=False,
                                   noise_to_bn=True, noise_to_linear=True,
@@ -1056,6 +1062,10 @@ def run_ode_inference(linear_study=None):
                             nonlinear_R_mc_curve_indices[t])
                     with torch.no_grad():
                         saved_wrappers = {}
+                        if trial_wrapper_params is not None:
+                            from voltage_rails import options as rail_options
+                            trial_wrapper_params = dict(trial_wrapper_params,
+                                **rail_options(args, evaluation=True))
                         if args.tc_nonidealities:
                             from tc_cli import wrapper_options
                             trial_wrapper_params = dict(trial_wrapper_params)

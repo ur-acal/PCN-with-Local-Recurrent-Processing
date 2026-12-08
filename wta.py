@@ -43,6 +43,11 @@ def resolve_evaluation_corner(args, *, required=True):
     candidates = []
     label = str(getattr(args, 'ablation_case_name', ''))
     if re.fullmatch(r'(TT|FF|SS|FS|SF)_V[012]_T[012]', label.upper()):
+        if getattr(args, 'voltage_rail_mode', None) == 'corner':
+            # The network selection is authoritative; a different component
+            # file can be a deliberate cross-corner ablation. Keep fixed-mode
+            # legacy mismatch checks unchanged.
+            return canonical_corner(label)
         candidates.append(canonical_corner(label))
     path = str(getattr(args, 'nonlinear_R_table', '') or '')
     match = re.fullmatch(r'(ttg?|ff(?:ag|g)?|ss(?:ag|g)?|fsg?|sfg?)_(-20|25|85)_([012])\.csv',
@@ -60,7 +65,16 @@ def resolve_evaluation_corner(args, *, required=True):
         if indices is not None and len(indices):
             from data_utils import MC45CornerData
             selected = set(indices)
-            for (process, voltage, temperature), entry in MC45CornerData.coupler_file_corners(path).items():
+            try:
+                corners = MC45CornerData.coupler_file_corners(path)
+            except ValueError:
+                # A valid custom/singleton bank need not contain PVT labels.
+                # Optional rail consumers then retain their reference bound;
+                # nonideal WTA still requires an identifiable network corner.
+                if required:
+                    raise
+                return None
+            for (process, voltage, temperature), entry in corners.items():
                 if selected <= set(entry['curve_indices']):
                     candidates.append(f'{process.upper()}_V{voltage}_T{temperature}')
     if not candidates:
@@ -222,7 +236,7 @@ class NoFeedbackWTA(nn.Module):
     VREF = .467928
     Cx = 2.6e-15
 
-    def __init__(self, config=None, *, corner=None, classes=None):
+    def __init__(self, config=None, *, corner=None, classes=None, physical_supply=None):
         super().__init__()
         self.config = config or WTAConfig()
         self.corner = None
@@ -264,6 +278,12 @@ class NoFeedbackWTA(nn.Module):
             self.register_buffer('buffer_indices', indices, persistent=False)
             self.hardware['buffer_columns'] = [f'Vout_{int(i)+1}' for i in indices]
             y = bank[:,indices].contiguous()
+        self._rail_override = physical_supply is not None
+        if physical_supply is not None:
+            if not any(math.isclose(physical_supply, value, abs_tol=1e-9, rel_tol=0)
+                       for value in (1.176, 1.2, 1.224)):
+                raise ValueError('WTA hardware does not support the configured supply')
+            self.supply = float(physical_supply)
         self.register_buffer('buffer_input', x, persistent=False)
         self.register_buffer('buffer_output', y, persistent=False)
         self.generator = torch.Generator(device='cpu').manual_seed(self.config.seed)
@@ -279,8 +299,10 @@ class NoFeedbackWTA(nn.Module):
             if voltage.shape[-1] != self.classes:
                 raise ValueError('WTA buffer input class count changed within a trial')
             columns = torch.arange(self.classes, device=voltage.device)
-            return y[i-1,columns] + (y[i,columns]-y[i-1,columns])*(v-x[i-1])/(x[i]-x[i-1])
-        return y[i-1] + (y[i]-y[i-1]) * (v-x[i-1]) / (x[i]-x[i-1])
+            output = y[i-1,columns] + (y[i,columns]-y[i-1,columns])*(v-x[i-1])/(x[i]-x[i-1])
+        else:
+            output = y[i-1] + (y[i]-y[i-1]) * (v-x[i-1]) / (x[i]-x[i-1])
+        return output.clamp(0, self.supply) if self._rail_override else output
 
     def derivative(self, state, inputs):
         """Physical dV/dt in V/s; retain the complete Mref denominator."""
@@ -362,12 +384,12 @@ class NoFeedbackWTA(nn.Module):
             raise ValueError('WTA needs floating physical volts shaped [batch, classes]')
         if not torch.isfinite(signed_voltages).all():
             raise ValueError('WTA input contains NaN or infinity')
-        if self.config.mode == 'ideal':
+        if self.config.mode == 'ideal' and not self._rail_override:
             if (signed_voltages.abs() > self.supply/2 + 1e-7).any():
                 raise ValueError('WTA requires signed head voltages within [-0.6, 0.6] V; no automatic rescaling')
             inputs = signed_voltages.detach().double().clamp(-.6, .6) + .6
         else:
-            if signed_voltages.shape[1] != self.classes:
+            if self.config.mode == 'nonideal' and signed_voltages.shape[1] != self.classes:
                 raise ValueError('WTA input class count changed within a trial')
             inputs = (signed_voltages.detach().double()+self.supply/2).clamp(0,self.supply)
         batch, count = inputs.shape
@@ -452,7 +474,7 @@ class NoFeedbackWTA(nn.Module):
 
 class AnalogHeadWTA:
     """Scoped head-output capture; no model mutation, extra forward or head name assumption."""
-    def __init__(self, model, config=None, *, corner=None):
+    def __init__(self, model, config=None, *, corner=None, physical_supply=None):
         from final_linear import AnalogLinear
         heads = [m for m in model.modules() if isinstance(m, AnalogLinear)]
         if len(heads) != 1:
@@ -460,7 +482,7 @@ class AnalogHeadWTA:
         self.head = heads[0]
         if not self.head.physical:
             raise ValueError('WTA requires a physical analog head, not pretraining logits')
-        self.decoder = NoFeedbackWTA(config, corner=corner,
+        self.decoder = NoFeedbackWTA(config, corner=corner, physical_supply=physical_supply,
                                       classes=self.head.weight.shape[0]).to(self.head.weight.device)
         self.samples = self.timeouts = self.ties = self.correct = self.argmax_correct = 0
         self.total_time = 0.
@@ -552,5 +574,21 @@ def make_wta(model, args, trial=0):
         return None
     values = {key: getattr(args, 'wta_'+key, default) for key, default in vars(WTAConfig()).items()}
     values['seed'] += trial
-    corner = resolve_evaluation_corner(args) if values['mode'] == 'nonideal' else None
-    return AnalogHeadWTA(model, WTAConfig(**values), corner=corner)
+    from voltage_rails import metadata, options, resolve_args, corner_rail
+    from types import SimpleNamespace
+    resolved = resolve_args(SimpleNamespace(
+        voltage_rail_mode=getattr(args, 'voltage_rail_mode', None),
+        corner_supply_voltages=getattr(args, 'corner_supply_voltages', None)),
+        {'voltage_rails': metadata(model)})
+    rail_config = dict(mode=resolved.voltage_rail_mode, supplies=resolved.corner_supply_voltages)
+    root = model.module if isinstance(model, nn.DataParallel) else model
+    network_corner = (options(args, evaluation=True)['network_corner']
+                      or getattr(root, '_voltage_rail_corner', None))
+    rail = corner_rail(rail_config, network_corner)
+    from final_linear import AnalogLinear
+    heads = [m for m in model.modules() if isinstance(m, AnalogLinear)]
+    if heads and rail is None and not math.isclose(heads[0].v_dd, .6, abs_tol=1e-9, rel_tol=0):
+        raise ValueError('WTA requires supported corner rails or fixed v_dd=0.6')
+    corner = (network_corner or resolve_evaluation_corner(args)) if values['mode'] == 'nonideal' else None
+    return AnalogHeadWTA(model, WTAConfig(**values), corner=corner,
+                         physical_supply=None if rail is None else 2*rail)

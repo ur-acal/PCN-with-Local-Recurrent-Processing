@@ -18,6 +18,28 @@ from pc_model import logits_for_loss
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.parametrize('rail', [.588, .6, .612])
+def test_digital_corner_clipping_keeps_adc_reference_and_lsb_noise(rail):
+    from voltage_rails import rail_context
+    head = DigitalLinear(1, 1, bias=False, config=dict(final_repr_bits=12,
+        final_adc_noise_lsb=0., final_weight_bits=5))
+    head.configure(physical=True, q=.1, v_dd=.6)
+    with torch.no_grad():
+        head.weight.fill_(1.)
+    x = torch.tensor([[-.599], [.599]])
+    step = .6 / 2048
+    expected = (x.clamp(-rail, rail).double()/step).round().clamp(-2048, 2047)*15
+    with rail_context(rail):
+        torch.testing.assert_close(head(x), expected, rtol=0, atol=0)
+    assert head.v_dd == .6 and head.q == .1
+    head.head_config['final_adc_noise_lsb'] = .5
+    torch.manual_seed(91)
+    reference = head(torch.zeros_like(x))
+    torch.manual_seed(91)
+    with rail_context(rail):
+        torch.testing.assert_close(head(torch.zeros_like(x)), reference, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize('device', ['cpu', 'cuda'])
 def test_digital_rounding_rails_bias_and_overflow(device):
     if device == 'cuda' and not torch.cuda.is_available():

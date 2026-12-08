@@ -1088,7 +1088,10 @@ def main():
     args.measured_activation_scope = model.measured_activation_scope
     from measured_pooling import resolve_pooling_args
     resolve_pooling_args(args, checkpoint={'measured_pooling': getattr(
-        model, '_measured_pooling_config', None)})
+        model, '_measured_pooling_config', None), 'voltage_rails': getattr(
+        model, '_voltage_rail_config', None)})
+    from voltage_rails import configure_model, options as rail_options
+    configure_model(model, dict(mode=args.voltage_rail_mode, supplies=args.corner_supply_voltages))
 
     from final_linear import select_model_head, config_from_args, configure_model_head
     select_model_head(model, getattr(args, 'final_head_type', None),
@@ -1284,6 +1287,7 @@ def main():
         if args.tc_nonidealities:
             from tc_cli import wrapper_options
             wrapper_params.update(wrapper_options(args))
+        wrapper_params.update(rail_options(args))
         model, wrappers = wrap_ode_block(model, **wrapper_params)
         logging.warning("ODEBlock in network wrapped, ode_wrapper_params={}".format(wrapper_params))
 

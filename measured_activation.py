@@ -545,9 +545,9 @@ class CubicBSplineActivation(_CurveSharingMixin, nn.Module):
             nonnegative = self.nonnegative_curve_mask.to(
                 device=x.device)[curve_indices].reshape_as(x_char)
             y_char = torch.where(nonnegative, y_char.clamp_min(0), y_char)
-        output = (scale * y_char).clamp(
-            min=-self.v_dd.to(device=x.device, dtype=x.dtype),
-            max=self.v_dd.to(device=x.device, dtype=x.dtype))
+        from voltage_rails import rail_tensor
+        rail = rail_tensor(self.v_dd, x)
+        output = (scale * y_char).clamp(min=-rail, max=rail)
         output = output if pullback_scale is None else output / pullback_scale
         return output
 
@@ -771,6 +771,8 @@ class PiecewiseLinearActivation(_CurveSharingMixin, nn.Module):
         values = as_input(
             self.curves[selected] if curve_indices is None else self.curve_bank)
         v_dd = as_input(self.v_dd)
+        from voltage_rails import rail_tensor
+        rail = rail_tensor(v_dd, x)
         v_char = as_input(self.v_char)
         voltage_scale = as_input(self.voltage_scale)
         grid_spacing = as_input(self.grid_spacing)
@@ -778,7 +780,7 @@ class PiecewiseLinearActivation(_CurveSharingMixin, nn.Module):
             pullback_scale = as_input(pullback_scale)
         if self.fuse_measured_activation:
             fused = fused_piecewise_linear(
-                x, vin, values, curve_indices, v_dd, voltage_scale, grid_spacing,
+                x, vin, values, curve_indices, rail, voltage_scale, grid_spacing,
                 pullback_scale, self.uniform_grid)
             if fused is not None:
                 self._last_interpolation_backend = "triton"
@@ -798,7 +800,7 @@ class PiecewiseLinearActivation(_CurveSharingMixin, nn.Module):
             self._interpolate(x_char, values)
             if expanded_curve_indices is None else
             self._interpolate_banked(x_char, expanded_curve_indices))
-        output = (scale * y_char).clamp(min=-v_dd, max=v_dd)
+        output = (scale * y_char).clamp(min=-rail, max=rail)
         return output if pullback_scale is None else output / pullback_scale
 
 

@@ -102,6 +102,8 @@ def parse_args(argv=None, *, evaluation=False):
     p.add_argument('--activation_curve_path', default=None)
     p.add_argument('--activation_corner', default=None)
     p.add_argument('--measured_pooling_curve_path', default=os.environ.get('MEASURED_POOLING_CURVE_PATH'))
+    from voltage_rails import add_arguments
+    add_arguments(p)
     args = p.parse_args(argv)
     if evaluation and args.stage != 'eval':
         p.error('mnist_evaluate requires --stage eval')

@@ -21,6 +21,45 @@ from test_tc_dense_training import make_block, wrap
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_voltage_rail_precedence_and_native_command_forwarding():
+    import argparse
+    from voltage_rails import add_arguments, resolve_args, options, cli_args
+    parser = argparse.ArgumentParser()
+    saved = {'voltage_rails': {'mode': 'corner', 'supplies': '1.0:1.1:1.2'}}
+    with patch.dict(os.environ, {'VOLTAGE_RAIL_MODE': 'fixed'}, clear=True):
+        add_arguments(parser)
+        args = resolve_args(parser.parse_args([]), saved)
+        assert args.voltage_rail_mode == 'fixed'
+        assert args.corner_supply_voltages == '1.0:1.1:1.2'
+        explicit = resolve_args(parser.parse_args(['--voltage_rail_mode', 'corner']), saved)
+        assert explicit.voltage_rail_mode == 'corner'
+    args.ablation_case_name = 'FS_V0_T0'
+    args.nonlinear_R_table = '/override/ff_85_2.csv'
+    assert options(args, evaluation=True)['network_corner'] == 'FS_V0_T0'
+    assert options(args)['network_corner'] is None
+    assert '--voltage_rail_mode' in cli_args(args)
+    for stage in ('ft', 'eval'):
+        launched = resolved(stage, VOLTAGE_RAIL_MODE='corner',
+                            CORNER_SUPPLY_VOLTAGES='1.176:1.200:1.224')
+        assert launched.voltage_rail_mode == 'corner'
+        assert launched.corner_supply_voltages == '1.176:1.200:1.224'
+
+
+def test_optional_corner_rails_accept_existing_custom_singleton_bank():
+    from types import SimpleNamespace
+    from voltage_rails import options
+    from tc_feedforward_cli import conversion_options
+    from utils import load_mc_res_curve_bank
+    path = ROOT/'hardware_data/mc_45_corners/coupler_low_volt_cascode_tt_representative_singleton.csv'
+    load_mc_res_curve_bank(path, quantity='conductance', curve_indices=[0], device='cpu')
+    for mode in ('fixed', 'corner'):
+        args = SimpleNamespace(nonlinear_R_table=str(path),
+            nonlinear_R_curve_bank_indices=[0], voltage_rail_mode=mode,
+            checkpoint='inspection.pth', tc_feedforward=False)
+        assert options(args, evaluation=True)['network_corner'] is None
+        assert conversion_options(args)['network_corner'] is None
+
+
 def resolved(stage, state='1', **extra):
     env = dict(os.environ, TC_NONIDEALITIES='true', TC_DRY_RUN='true',
                TC_STATE=state, TOGGLE_MODE='none', SWITCH_INF='false',

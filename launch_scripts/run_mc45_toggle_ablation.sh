@@ -108,7 +108,7 @@ DTC_FALLING_EDGE_JITTER_STD="${DTC_FALLING_EDGE_JITTER_STD:-0.005}"
 
 CORNER_ARGS=()
 POOLING_MODE_ARGS=()
-for pooling_key in MEASURED_POOLING_MODE POOLING_BUFFER_SOURCE; do
+for pooling_key in MEASURED_POOLING_MODE POOLING_BUFFER_SOURCE VOLTAGE_RAIL_MODE CORNER_SUPPLY_VOLTAGES; do
   [[ -z "${!pooling_key:-}" ]] || POOLING_MODE_ARGS+=("--${pooling_key,,}" "${!pooling_key}")
 done
 source ./launch_scripts/final_head_args.sh

@@ -17,6 +17,8 @@ DEFAULT_POOLING_BUFFER_SOURCE = 'hardware_data/mc_45_corners/pooling_buffer_200'
 
 def add_pooling_args(parser):
     """None means inherit checkpoint metadata; fresh/legacy models use resistive."""
+    from voltage_rails import add_arguments
+    add_arguments(parser)
     for name, options in (
             ('measured_pooling_mode', dict(choices=('resistive', 'buffer'))),
             ('pooling_buffer_source', dict(type=str))):
@@ -29,8 +31,11 @@ def add_pooling_args(parser):
 def resolve_pooling_args(args, checkpoint=None, checkpoint_path=None):
     if (checkpoint is None and checkpoint_path is not None
             and any(getattr(args, key, None) is None for key in (
-                'measured_pooling_mode', 'pooling_buffer_source'))):
+                'measured_pooling_mode', 'pooling_buffer_source',
+                'voltage_rail_mode', 'corner_supply_voltages'))):
         checkpoint = torch.load(checkpoint_path, map_location='cpu', weights_only=False)
+    from voltage_rails import resolve_args
+    resolve_args(args, checkpoint)
     saved = (checkpoint or {}).get('measured_pooling') or {}
     args.measured_pooling_mode = (
         getattr(args, 'measured_pooling_mode', None) or saved.get('mode', 'resistive'))
@@ -44,7 +49,8 @@ def resolve_pooling_args(args, checkpoint=None, checkpoint_path=None):
 
 def pooling_cli_args(args):
     """Only forward explicit settings; omitted values inherit the loaded model."""
-    result = []
+    from voltage_rails import cli_args
+    result = cli_args(args)
     for key in ('measured_pooling_mode', 'pooling_buffer_source'):
         value = getattr(args, key, None)
         if value is not None:
@@ -195,8 +201,9 @@ class BufferedAvgPool2d(nn.Module):
         left_x, right_x = grid.gather(1, interval), grid.gather(1, interval + 1)
         left_y, right_y = values.gather(1, interval), values.gather(1, interval + 1)
         output = left_y + (query - left_x) / (right_x - left_x) * (right_y - left_y)
-        output = (torch.minimum(output.clamp_min(0), supply) - supply / 2).clamp(
-            -self.v_dd, self.v_dd)
+        from voltage_rails import effective_rail
+        rail = effective_rail(self.v_dd)
+        output = (torch.minimum(output.clamp_min(0), supply) - supply / 2).clamp(-rail, rail)
         return output.t().reshape_as(pooled) / self.input_scale
 
 

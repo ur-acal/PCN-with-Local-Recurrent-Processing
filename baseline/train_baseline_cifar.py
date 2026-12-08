@@ -669,6 +669,8 @@ def main():
         if checkpoint is not None else None)
     from measured_pooling import resolve_pooling_args
     resolve_pooling_args(args, checkpoint=checkpoint)
+    from voltage_rails import configure_model
+    configure_model(model, dict(mode=args.voltage_rail_mode, supplies=args.corner_supply_voltages))
     checkpoint_weight_format = (
         checkpoint.get("checkpoint_weight_format")
         if isinstance(checkpoint, dict) else None)

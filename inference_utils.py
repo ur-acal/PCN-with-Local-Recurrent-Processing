@@ -368,6 +368,8 @@ def load_and_prepare_model(model_path, device, model_struct=PCNet, pc_conv_layer
 
     net_ = model_struct(**init_kwargs)
     net_._measured_pooling_config = checkpoint_weight.get('measured_pooling', {'mode': 'resistive'})
+    from voltage_rails import configure_model
+    configure_model(net_, checkpoint_weight.get('voltage_rails'))
     net_ = net_.to(device)
     if isinstance(quant_params, dict):
         quant_scheme = get_quant_model(net_, device=device, **quant_params)

@@ -223,6 +223,9 @@ def configure_ft_corner_coupled_sampling(
 
     # Future FT nonidealities with corner-dependent sampling must register
     # with this coordinator so all enabled components use the same corner.
+    # The voltage_rails model hook consumes this selection after this prepended
+    # hook, and snapshots its bound for checkpointed RHS replay. Clearing the
+    # selection on mixed validation restores the reference v_dd bounds.
     def _select_corner_before_forward(module, inputs):
         if module.training:
             sampler.sample()

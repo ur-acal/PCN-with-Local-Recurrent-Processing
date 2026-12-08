@@ -263,8 +263,6 @@ def evaluate_once(args):
     if getattr(args, 'enable_wta', False):
         from wta import WTAConfig, resolve_evaluation_corner
         config = WTAConfig(**{k: getattr(args, 'wta_'+k, v) for k,v in vars(WTAConfig()).items()})
-        if config.mode == 'nonideal':
-            resolve_evaluation_corner(args)
     if args.selection_training_hardware and (
             args.evaluation_split != 'train' or args.physical_level != 2 or
             args.use_expanded_weights or args.bn_recalibrate or args.tc_feedforward):
@@ -314,6 +312,10 @@ def evaluate_once(args):
         args.checkpoint, map_location="cpu", weights_only=False)
     from measured_pooling import resolve_pooling_args
     resolve_pooling_args(args, checkpoint=checkpoint)
+    if getattr(args, 'enable_wta', False) and config.mode == 'nonideal':
+        # Rail policy may be inherited from the checkpoint. Resolve the shared
+        # corner only after that inheritance, including deliberate overrides.
+        resolve_evaluation_corner(args)
     args.normalize_student_input = resolve_student_normalization(
         args.checkpoint, getattr(args, 'normalize_student_input', None))
     print('Student RGB input normalization: {}'.format(args.normalize_student_input), flush=True)

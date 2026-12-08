@@ -49,6 +49,8 @@ def main(argv=None):
     logging.basicConfig(level=logging.WARNING)
     device = device_for(args)
     checkpoint = torch.load(args.checkpoint, map_location='cpu', weights_only=False)
+    from voltage_rails import resolve_args as resolve_rails
+    resolve_rails(args, checkpoint)
     check_checkpoint(args, checkpoint, 'ft')
     if args.family == 'pcn' and checkpoint.get('checkpoint_weight_format') != 'flattened_quantized':
         raise ValueError('PCN evaluation uses the ordinary baked last checkpoint with QATTester, not full_param.')

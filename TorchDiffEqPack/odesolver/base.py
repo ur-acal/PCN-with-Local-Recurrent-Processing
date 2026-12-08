@@ -30,6 +30,13 @@ def _tc_noise_recompute_context(context, index):
         context.index = live_index
 
 
+@contextmanager
+def _rhs_recompute_context(context, index, rail):
+    from voltage_rails import rail_context
+    with rail_context(rail), _tc_noise_recompute_context(context, index):
+        yield
+
+
 class RHSCheckpointWrapper(nn.Module):
     """Apply non-reentrant activation checkpointing to one normalized RHS."""
     def __init__(self, func, tc_context=None):
@@ -37,19 +44,27 @@ class RHSCheckpointWrapper(nn.Module):
         self.func = func
         # TCNoiseLifecycle is solve-local state, not a child module.
         self.__dict__['tc_context'] = tc_context
+        from voltage_rails import current_rail
+        self.rail = current_rail()
 
     def forward(self, t, y):
+        from voltage_rails import rail_context
+        with rail_context(self.rail):
+            return self._forward_with_rail(t, y)
+
+    def _forward_with_rail(self, t, y):
         if not torch.is_grad_enabled():
             return self.func(t, y)
 
         context = self.tc_context
         if context is None:
-            context_fn = lambda: (nullcontext(), nullcontext())
+            from voltage_rails import rail_context
+            context_fn = lambda: (rail_context(self.rail), rail_context(self.rail))
         else:
             noise_index = context.index
             context_fn = lambda: (
                 nullcontext(),
-                _tc_noise_recompute_context(context, noise_index))
+                _rhs_recompute_context(context, noise_index, self.rail))
         return checkpoint(
             self.func, t, y, use_reentrant=False, context_fn=context_fn)
 

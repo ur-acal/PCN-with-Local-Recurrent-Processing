@@ -63,6 +63,8 @@ def save_latest(trainer, epoch, history):
     state['measured_activation_scope'] = getattr(trainer.model, 'measured_activation_scope', 'pc_only')
     from measured_pooling import pooling_metadata
     state['measured_pooling'] = pooling_metadata(trainer.model)
+    from voltage_rails import metadata as rail_metadata
+    state['voltage_rails'] = rail_metadata(trainer.model)
     if hasattr(trainer.model, 'init_args'):
         state['init_args'] = trainer.model.init_args
     if any('parametrizations.weight.original' in key for key in state['net']):
@@ -110,6 +112,14 @@ def restore_latest(trainer):
     # Recovery is continuation, not conversion into another physical stage.
     current = getattr(trainer, 'recovery_config', {})
     saved_config = recovery['config']
+    from voltage_rails import DEFAULT_SUPPLIES, parse_supplies
+    for key, default in (('voltage_rail_mode', 'fixed'),
+                         ('corner_supply_voltages', DEFAULT_SUPPLIES)):
+        before, after = saved_config.get(key) or default, current.get(key) or default
+        if key == 'corner_supply_voltages':
+            before, after = parse_supplies(before), parse_supplies(after)
+        if before != after:
+            raise ValueError(f'Full recovery requires unchanged {key}')
     for key, default in (('measured_pooling_mode', 'resistive'),
                          ('pooling_buffer_source', 'hardware_data/mc_45_corners/pooling_buffer_200')):
         if key == 'pooling_buffer_source' and (current.get('measured_pooling_mode') or 'resistive') != 'buffer':

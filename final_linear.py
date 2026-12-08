@@ -204,7 +204,9 @@ class DigitalLinear(NonidealLinear):
             return F.linear(inputs, self.weight, self.bias)
         cfg = self.head_config
         if not cfg["final_head_quantize"]:
-            x = inputs.clamp(-self.v_dd, self.v_dd) if cfg["final_head_clamp"] else inputs
+            from voltage_rails import effective_rail
+            rail = effective_rail(self.v_dd)
+            x = inputs.clamp(-rail, rail) if cfg["final_head_clamp"] else inputs
             return F.linear(x, self.weight, None if self.bias is None else self.q * self.bias)
         from ode_pc import PulseQuantizationImpl
         Q = (1 << (cfg["final_weight_bits"] - 1)) - 1
@@ -219,6 +221,10 @@ class DigitalLinear(NonidealLinear):
         if self.in_features * adc_limit * Q + bias_limit > (1 << 53):
             raise ValueError("Digital accumulator emulation exceeds exact float64 integer range")
         x = inputs
+        from voltage_rails import current_rail
+        rail = current_rail()
+        if rail is not None and cfg['final_head_clamp']:
+            x = x.clamp(-rail, rail)
         if cfg["final_adc_noise_lsb"]:
             x = x + torch.randn_like(x) * (cfg["final_adc_noise_lsb"] * sv)
         a = round_clip_ste(x.double() / sv, -adc_limit, adc_limit - 1)

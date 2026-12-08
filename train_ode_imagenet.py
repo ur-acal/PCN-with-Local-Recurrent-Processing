@@ -209,6 +209,8 @@ def get_args():
     p.add_argument("--tie_method", type=str, choices=["kernel_random", "random", None], default=None)
     p.add_argument("--tie_frac", type=float, default=1.0)
 
+    from voltage_rails import add_arguments
+    add_arguments(p)
     return p.parse_args()
 
 
@@ -324,6 +326,9 @@ def main():
         )
         model.dropout = args.dropout
 
+    from voltage_rails import resolve_args as resolve_rails, metadata as rail_metadata, configure_model
+    resolve_rails(args, {'voltage_rails': rail_metadata(model)})
+    configure_model(model, dict(mode=args.voltage_rail_mode, supplies=args.corner_supply_voltages))
     print(model)
 
     total_params = sum(p.numel() for p in model.parameters())
@@ -404,6 +409,8 @@ def main():
             "tie_cap": args.tie_cap,
             "one_over_q": args.one_over_q,
         }
+        from voltage_rails import options as rail_options
+        wrapper_params.update(rail_options(args))
         model, _ = wrap_ode_block(model, **wrapper_params)
         logging.warning("ODEBlock in network wrapped, ode_wrapper_params=%s", wrapper_params)
 

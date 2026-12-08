@@ -29,6 +29,168 @@ from train_ode_cifar import configure_unitless_measured_activation
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_corner_relu_preserves_legacy_type_and_derivative_scale_interface():
+    from pc_conv import ReLUX
+    from voltage_rails import RailReLUX, rail_context
+    activation = RailReLUX(.6)
+    assert isinstance(activation, ReLUX)
+    assert activation.scale == 10.
+    with rail_context(.588):
+        assert 6/activation.scale == pytest.approx(.588)
+        torch.testing.assert_close(activation(torch.tensor([1.])), torch.tensor([.588]))
+
+
+@pytest.mark.parametrize('mode', ['fixed', 'corner'])
+@pytest.mark.parametrize('training', [False, True])
+def test_no_network_corner_always_uses_reference_rail(mode, training):
+    from voltage_rails import configure_model, RailHardtanh, effective_rail, current_rail
+    class Probe(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.projection = RailHardtanh(.1)
+        def forward(self, x):
+            assert effective_rail(.1) == .1
+            return self.projection(x)
+    model = configure_model(Probe(), dict(mode=mode, supplies='1.176:1.200:1.224'))
+    model.train(training)
+    torch.testing.assert_close(model(torch.tensor([-.7, .7])), torch.tensor([-.1, .1]))
+    assert current_rail() is None
+
+
+@pytest.mark.parametrize('mode,corner,expected', [
+    ('fixed', 'FS_V2_T1', .5), ('corner', None, .5),
+    ('corner', 'FS_V0_T0', .588), ('corner', 'FS_V2_T1', .612),
+])
+def test_mismatch_diagnostic_direct_layers_use_model_rail(monkeypatch, mode, corner, expected):
+    from ode_mismatch_analyzer import ODEMismatchAnalyzer
+    from voltage_rails import current_rail, effective_rail
+    model, _ = physical(base_model(), qat=False,
+        voltage_rail_mode=mode, network_corner=corner)
+    model.eval()
+    seen = []
+    for block in model.PcConvs:
+        original = block.project_state
+        def detect(x, original=original, block=block):
+            seen.append(effective_rail(block.v_dd))
+            return original(x)
+        monkeypatch.setattr(block, 'project_state', detect)
+    inputs = torch.rand(2, 3, 4, 4)
+    model(inputs)
+    assert seen and set(seen) == {expected}
+    analyzer = ODEMismatchAnalyzer(model, [], device='cpu', sanity_check_layerwise=False)
+    seen.clear()
+    analyzer.get_input_to_layer(inputs, 1)
+    assert seen and set(seen) == {expected}
+    assert current_rail() is None
+    # Exercise the explicit layerwise entry without the unrelated manual
+    # Euler approximation: each observed layer still executes its real forward.
+    monkeypatch.setattr(analyzer, '_manual_block_forward', lambda block, x: block(x))
+    seen.clear()
+    analyzer.layerwise_forward(inputs)
+    assert seen and set(seen) == {expected}
+    assert current_rail() is None
+    def trajectory_probe(block, x):
+        block(x)
+        assert effective_rail(.5) == expected
+        raise RuntimeError('stop after trajectory rail probe')
+    monkeypatch.setattr(analyzer, '_solver_trajectory', trajectory_probe)
+    for method in (analyzer.analyze_block, analyzer.analyze_block_realistic):
+        seen.clear()
+        with pytest.raises(RuntimeError, match='stop after trajectory rail probe'):
+            method(1, images=inputs)
+        assert seen and set(seen) == {expected}
+        assert current_rail() is None
+
+
+@pytest.mark.parametrize('pulse', [False, True])
+@pytest.mark.parametrize('qat', [False, True])
+@pytest.mark.parametrize('corner,rail', [('FS_V0_T0', .588), ('TT_V1_T1', .6), ('FS_V2_T1', .612)])
+def test_corner_rails_reach_physical_pcn_without_changing_reference(pulse, qat, corner, rail):
+    from voltage_rails import effective_rail, current_rail
+    model, wrappers = physical(base_model(), measured=True, pulse=pulse, qat=qat,
+        voltage_rail_mode='corner', network_corner=corner)
+    reference = [(w.v_dd, w.q, w.inp_scale) for w in wrappers]
+    observed = []
+    for block in model.PcConvs:
+        original = block.project_state
+        def detect(x, original=original):
+            assert effective_rail(.5) == rail
+            result = original(x)
+            assert result.detach().abs().max() <= rail + 1e-7
+            observed.append(rail)
+            return result
+        block.project_state = detect
+    inputs = torch.rand(2, 3, 4, 4, requires_grad=True)
+    output = model(inputs)
+    if qat:
+        output.square().mean().backward()
+        assert inputs.grad is not None and torch.isfinite(inputs.grad).all()
+    assert observed and current_rail() is None
+    assert [(w.v_dd, w.q, w.inp_scale) for w in wrappers] == reference
+    assert model._last_voltage_rail == rail
+
+
+def test_corner_transition_validation_fallback_and_exception_cleanup():
+    from voltage_rails import configure_model, RailHardtanh, current_rail
+    class Probe(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.projection = RailHardtanh(.1)
+        def forward(self, x, fail=False):
+            if fail:
+                raise RuntimeError('probe failure')
+            return self.projection(x)
+    model = configure_model(Probe(), dict(mode='corner', supplies='1.176:1.200:1.224'))
+    model._ft_corner_coupled_sampler = SimpleNamespace(active_corner='FS_V0_T0')
+    x = torch.tensor([1.])
+    assert model(x).item() == pytest.approx(.588)
+    model._ft_corner_coupled_sampler.active_corner = 'FS_V2_T1'
+    assert model(x).item() == pytest.approx(.612)
+    model.eval()
+    assert model(x).item() == pytest.approx(.1)
+    model.train()
+    assert model(x).item() == pytest.approx(.612)
+    with pytest.raises(RuntimeError, match='probe failure'):
+        model(x, fail=True)
+    assert current_rail() is None
+    model._ft_corner_coupled_sampler.active_corner = 'invalid'
+    with pytest.raises(ValueError, match='Invalid active network corner'):
+        model(x)
+    assert current_rail() is None
+    def fail_before_entry(*unused):
+        raise RuntimeError('earlier hook failed')
+    handle = model.register_forward_pre_hook(fail_before_entry, prepend=True)
+    with pytest.raises(RuntimeError, match='earlier hook failed'):
+        model(x)
+    handle.remove()
+    assert current_rail() is None
+
+
+@pytest.mark.parametrize('device', ['cpu', 'cuda'])
+@pytest.mark.parametrize('fused', [False, True])
+def test_measured_activation_rail_changes_only_output_clamp(device, fused):
+    if device == 'cuda' and not torch.cuda.is_available():
+        pytest.skip('CUDA unavailable')
+    from voltage_rails import rail_context
+    activation = PiecewiseLinearActivation(
+        str(ROOT/'hardware_data/mc_45_corners/1022_RELU_Voltage/tt_25_1.csv'),
+        .6, corner='MC42', fuse_measured_activation=fused).to(device)
+    with torch.no_grad():
+        for values in activation.curves.buffers():
+            values.fill_(2.)
+        activation.curve_bank.fill_(2.)
+    original_scale = activation.voltage_scale.clone()
+    for rail in (.588, .6, .612):
+        x = torch.zeros(2, 2, 2, 2, device=device, requires_grad=True)
+        with rail_context(rail):
+            output = activation(x)
+        torch.testing.assert_close(output, torch.full_like(output, rail))
+        output.sum().backward()
+        torch.testing.assert_close(x.grad, torch.zeros_like(x))
+        torch.testing.assert_close(activation.voltage_scale, original_scale, rtol=0, atol=0)
+        assert activation.v_dd.item() == pytest.approx(.6)
+
+
 @pytest.mark.parametrize('pulse', [False, True])
 def test_buffer_pooling_reaches_intermediate_and_gap_with_backward(pulse):
     from measured_pooling import BufferedAvgPool2d
@@ -50,19 +212,26 @@ def test_buffer_pooling_reaches_intermediate_and_gap_with_backward(pulse):
 
 def test_buffer_pooling_checkpoint_metadata_reload(tmp_path):
     from measured_pooling import pooling_metadata, resolve_pooling_args
+    from voltage_rails import configure_model, metadata as rail_metadata
     model = base_model(bias=False)
     model, wrappers = physical(model, qat=False)
     configure_measured_pooling(model, wrappers, enable_nonideality=True,
                               mode='buffer', buffer_corner='FS_V2_T1', seed=2)
+    configure_model(model, dict(mode='corner', supplies='1.176:1.200:1.224'), corner='FS_V2_T1')
     checkpoint = dict(net=base_model(bias=False).state_dict(),
         init_args=model.init_args, net_type='PCNetNoBatchNorm',
-        measured_pooling=pooling_metadata(model))
+        measured_pooling=pooling_metadata(model), voltage_rails=rail_metadata(model))
     path = tmp_path/'checkpoint.pth'; torch.save(checkpoint, path)
     loaded = load_and_prepare_model(str(path), 'cpu', pc_conv_layer=PCConvReLU6,
                                     fuse_bn=False, noise_to_bn=False, noise_to_linear=False)
     assert loaded._measured_pooling_config == pooling_metadata(model)
+    assert rail_metadata(loaded) == rail_metadata(model)
+    assert loaded._voltage_rail_corner is None  # never persist a stale runtime corner
     args = resolve_pooling_args(SimpleNamespace(), checkpoint=torch.load(path, weights_only=False))
     assert args.measured_pooling_mode == 'buffer'
+    assert args.voltage_rail_mode == 'corner'
+    loaded, _ = physical(loaded, qat=False, voltage_rail_mode='fixed', network_corner='FS_V2_T1')
+    assert rail_metadata(loaded)['mode'] == 'fixed'  # explicit override beats saved mode
 
 
 @pytest.mark.parametrize('two_state', [False, True])
@@ -101,7 +270,7 @@ def base_model(bias=True, measured_activation_scope="pc_only",
 
 
 def physical(model, legacy=False, measured=False, pulse=False, qat=True,
-             one_over_q=5, relu6_bound_mode="scaled"):
+             one_over_q=5, relu6_bound_mode="scaled", **rail_kwargs):
     make_ode_block(model, ode_block=TogglePulseODEXInitFFFB if pulse else ToggleODEXInitFFFB,
                    method="euler", t_end=1.75, n_steps=5, tol=1e-4,
                    toggle_timing_mode="fixed", toggle_y_time=10e-9,
@@ -117,7 +286,7 @@ def physical(model, legacy=False, measured=False, pulse=False, qat=True,
         activation_curve_path=str(ROOT / "hardware_data/mc_45_corners/0906_RELU_Voltage/tt_25_1.csv"),
         activation_corner="MC18", activation_interpolation="piecewise_linear",
         activation_normalize_positive_endpoint=False,
-        fuse_measured_activation=False)
+        fuse_measured_activation=False, **rail_kwargs)
     if legacy:
         # Reconstruct the pre-change coordinate convention exactly. QAT resets
         # out_scale=q each forward when physical_head_output is absent/false.

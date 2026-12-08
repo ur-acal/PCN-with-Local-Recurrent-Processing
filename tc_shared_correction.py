@@ -189,7 +189,8 @@ def toggle_empirical_correction(x, package, curve_index, cache):
     strict_rail = False
     rail = float('inf')
     if projection is not None:
-        if type(projection) is not torch.nn.Hardtanh or projection.inplace:
+        from voltage_rails import RailHardtanh
+        if type(projection) not in (torch.nn.Hardtanh, RailHardtanh) or projection.inplace:
             return None
         rail = float(projection.max_val)
         if not math.isfinite(rail) or rail <= 0 or float(projection.min_val) != -rail:

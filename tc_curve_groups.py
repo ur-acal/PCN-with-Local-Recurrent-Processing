@@ -131,10 +131,12 @@ def group_convolution(owner, module, source, draw):
     # curve adds overhead without batching any work.
     batched = getattr(owner, '_tc_batched_correction', True)
     if fused and batched and count > 1 and grouped:
-        packed = batched_empirical_correction(source, curves, nominal, owner.v_dd, floor=floor)
+        from voltage_rails import effective_rail
+        packed = batched_empirical_correction(source, curves, nominal, effective_rail(owner.v_dd), floor=floor)
     if packed is None:
         if constants is None: constants = curves.prepare(source, nominal)
-        corrected = (empirical_correction(source, grid, left, slope, r, owner.v_dd,
+        from voltage_rails import effective_rail
+        corrected = (empirical_correction(source, grid, left, slope, r, effective_rail(owner.v_dd),
                      fused=fused, floor=floor) for grid,left,slope,r in constants)
         if count > 1 and not grouped:
             output = None

@@ -1141,6 +1141,8 @@ class TrainerCiFarTimmStyle(TrainerCiFar):
         state['measured_activation_scope'] = getattr(self.model, 'measured_activation_scope', 'pc_only')
         from measured_pooling import pooling_metadata
         state['measured_pooling'] = pooling_metadata(self.model)
+        from voltage_rails import metadata as rail_metadata
+        state['voltage_rails'] = rail_metadata(self.model)
 
         has_weight_parametrizations = any(
             P.is_parametrized(module, "weight")

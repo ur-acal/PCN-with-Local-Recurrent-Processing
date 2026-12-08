@@ -1,7 +1,7 @@
 # Source with argument ft or eval. Empty arrays preserve non-TC callers.
 TC_ARGS=()
 POOLING_MODE_ARGS=()
-for pooling_key in MEASURED_POOLING_MODE POOLING_BUFFER_SOURCE; do
+for pooling_key in MEASURED_POOLING_MODE POOLING_BUFFER_SOURCE VOLTAGE_RAIL_MODE CORNER_SUPPLY_VOLTAGES; do
   if [[ -n "${!pooling_key:-}" ]]; then
     POOLING_MODE_ARGS+=("--${pooling_key,,}" "${!pooling_key}")
   fi

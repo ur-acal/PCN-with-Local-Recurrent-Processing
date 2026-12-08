@@ -11,6 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 import train_ode_cifar as training
 from checkpoint_memory_profiler import parse_checkpoint_ode_rhs_portion
+from voltage_rails import add_arguments as add_rail_arguments
+from voltage_rails import DEFAULT_SUPPLIES, parse_supplies, resolve_args as resolve_rail_args
 
 
 def _backfill_validation_defaults(config):
@@ -76,6 +78,19 @@ def configure_exact_recovery(config, path):
     return model_name
 
 
+def apply_voltage_rail_override(config, args):
+    """Recognize explicit CLI/env requests, but never change recovered physics."""
+    saved = dict(mode=config.get('voltage_rail_mode') or 'fixed',
+                 supplies=config.get('corner_supply_voltages') or DEFAULT_SUPPLIES)
+    resolve_rail_args(args, {'voltage_rails': saved})
+    if args.voltage_rail_mode != saved['mode']:
+        raise ValueError('Full recovery requires unchanged voltage_rail_mode')
+    if parse_supplies(args.corner_supply_voltages) != parse_supplies(saved['supplies']):
+        raise ValueError('Full recovery requires unchanged corner_supply_voltages')
+    config.update(voltage_rail_mode=args.voltage_rail_mode,
+                  corner_supply_voltages=args.corner_supply_voltages)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkpoint", type=Path, help="Latest checkpoint or its run directory")
@@ -88,6 +103,7 @@ def main():
                         type=parse_checkpoint_ode_rhs_portion, default=None)
     parser.add_argument("--fuse_measured_activation", type=training.str2bool,
                         default=None)
+    add_rail_arguments(parser)
     args = parser.parse_args()
     path = args.checkpoint
     if path.is_dir():
@@ -98,6 +114,7 @@ def main():
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
     recovery = checkpoint["training_recovery"]
     config = _backfill_validation_defaults(recovery["config"].copy())
+    apply_voltage_rail_override(config, args)
     apply_training_step_reuse_override(config, args.reuse_accepted_step_training)
     apply_rhs_checkpoint_override(config, args.checkpoint_ode_rhs_training)
     apply_rhs_checkpoint_portion_override(

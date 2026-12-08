@@ -18,6 +18,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--corner-log', type=Path, required=True)
     parser.add_argument('--output-dir', type=Path, required=True)
+    parser.add_argument('--voltage-rail-mode', choices=('fixed', 'corner'))
+    parser.add_argument('--measured-pooling-mode', choices=('resistive', 'buffer'))
     cli = parser.parse_args()
     os.chdir(ROOT)
     out = cli.output_dir.resolve()
@@ -25,6 +27,10 @@ def main():
     with cli.corner_log.open() as stream:
         command = shlex.split(stream.readline().removeprefix('COMMAND: '))
     argv = command[command.index('ode_inference.py') + 1:]
+    # Downloaded Slurm logs contain remote absolute hardware paths.
+    for index, value in enumerate(argv):
+        if '/hardware_data/' in value and not Path(value).exists():
+            argv[index] = str(ROOT/'hardware_data'/value.split('/hardware_data/', 1)[1])
 
     def set_arg(key, value):
         flag = '--' + key
@@ -38,9 +44,12 @@ def main():
 
     for key, value in dict(noisy_trials=1, test_bs=2, max_eval_batches=1,
                            hw_val_path=out / 'hw_validation',
-                           ablation_single_case='true',
-                           ablation_case_name='cascode_runtime_audit').items():
+                           ablation_single_case='true').items():
         set_arg(key, value)
+    if cli.voltage_rail_mode:
+        set_arg('voltage_rail_mode', cli.voltage_rail_mode)
+    if cli.measured_pooling_mode:
+        set_arg('measured_pooling_mode', cli.measured_pooling_mode)
     (out / 'argv.json').write_text(json.dumps(argv, indent=2))
     import torch
     import torch.nn.functional as F
@@ -48,14 +57,30 @@ def main():
     import ode_pc
     import ode_inference
     from utils import load_mc_res_curve_bank
-    from measured_pooling import MeasuredAvgPool2d
+    from measured_pooling import MeasuredAvgPool2d, BufferedAvgPool2d
     from measured_activation import MEASURED_ACTIVATION_TYPES
-    from final_linear import DigitalLinear
+    from final_linear import DigitalLinear, AnalogLinear
+    from voltage_rails import effective_rail
 
     report = dict(source_log=str(cli.corner_log), curve_path=get_arg('nonlinear_R_table'),
-                  mvm={}, pooling={}, activation={}, effects={}, cache_writes=0)
+                  mvm={}, pooling={}, activation={}, effects={}, rails={}, cache_writes=0)
     armed = False
     expected = load_mc_res_curve_bank(report['curve_path'])
+    original_projection = ode_pc.ToggleAveragedPhysicalFFFB.project_state
+
+    def projection(self, state):
+        output = original_projection(self, state)
+        if armed:
+            rail = float(effective_rail(self.v_dd))
+            key = getattr(self, '_audit_name', f'head_{self.layer_idx}')
+            item = report['rails'].setdefault(key, dict(rail=rail, reference_v_dd=float(self.v_dd), calls=0))
+            assert item['rail'] == rail
+            if not item['calls']:
+                assert output.detach().abs().max().item() <= rail + 1e-6
+            item['calls'] += 1
+        return output
+
+    ode_pc.ToggleAveragedPhysicalFFFB.project_state = projection
 
     def rms(value):
         return float(value.detach().float().square().mean().sqrt().cpu())
@@ -69,7 +94,7 @@ def main():
 
     def edge(self, x, weights, nominal_R):
         result = original_edge(self, x, weights, nominal_R)
-        if armed:
+        if armed and hasattr(self, '_audit_name'):
             item = report['mvm'][self._audit_name]
             item['calls'] = item.get('calls', 0) + 1
             if 'nonlinear_minus_linear_rms' not in item:
@@ -87,7 +112,8 @@ def main():
             result = original(self, *args, **kwargs)
             if armed:
                 stage = args[stage_index]
-                key = self._audit_name + ':' + name + ':' + stage
+                owner = getattr(self, '_audit_name', f'head_{self.layer_idx}')
+                key = owner + ':' + name + ':' + stage
                 item = report['effects'].setdefault(key, {'calls': 0})
                 item['calls'] += 1
                 if 'rms' not in item:
@@ -123,11 +149,13 @@ def main():
 
     DigitalLinear.forward = head
     original_validator = ode_inference.Validator
+    report_model = []
 
     class AuditValidator(original_validator):
         def __init__(self, *args, **kwargs):
             nonlocal armed
             super().__init__(*args, **kwargs)
+            report_model.append(self.model)
             report['cache_fingerprint'] = self.expanded_weight_cache_fingerprint
             report['layers'] = len(self.model.PcConvs)
             for index, layer in enumerate(self.model.PcConvs):
@@ -149,6 +177,14 @@ def main():
                         edges=assignment.numel(), curve_min=int(assignment.min()),
                         curve_max=int(assignment.max()), bank_matches=True)
             for name, module in self.model.named_modules():
+                if isinstance(module, BufferedAvgPool2d):
+                    report['pooling'][name] = dict(mode='buffer', corner=module.corner, calls=0)
+                    def buffer_hook(mod, inputs, result, name=name):
+                        item = report['pooling'][name]
+                        item['calls'] += 1
+                        item['rail'] = float(effective_rail(mod.v_dd))
+                        assert (result*mod.input_scale).detach().abs().max().item() <= item['rail'] + 1e-6
+                    module.register_forward_hook(buffer_hook)
                 if isinstance(module, MeasuredAvgPool2d):
                     assert module.enable_nonideality
                     assert module.nominal_R == 67000
@@ -192,7 +228,21 @@ def main():
         assert all(item.get('calls', 0) > 0 for item in report['mvm'].values())
         assert all(item.get('calls', 0) > 0 for item in report['pooling'].values())
         assert all(item.get('calls', 0) > 0 for item in report['activation'].values())
-        assert report['digital_head']['adc_effect_rms'] > 0
+        if 'digital_head' in report:
+            assert report['digital_head']['adc_effect_rms'] > 0
+        else:
+            heads = [m for m in report_model[0].modules() if isinstance(m, AnalogLinear)]
+            assert len(heads) == 1 and heads[0]._circuit is not None
+            report['analog_head'] = dict(physical=heads[0].physical, q=heads[0].q,
+                                        reference_v_dd=heads[0].v_dd)
+        assert report['rails']
+        if cli.voltage_rail_mode:
+            from voltage_rails import DEFAULT_SUPPLIES, parse_supplies
+            supplies = parse_supplies(get_arg('corner_supply_voltages')
+                if '--corner_supply_voltages' in argv else DEFAULT_SUPPLIES)
+            voltage = int(get_arg('ablation_case_name').split('_')[1][1:])
+            bound = supplies[voltage]/2 if cli.voltage_rail_mode == 'corner' else float(get_arg('v_dd'))
+            assert all(item['rail'] == bound for item in report['rails'].values())
         assert report['output_finite']
         report['completed'] = True
     finally:

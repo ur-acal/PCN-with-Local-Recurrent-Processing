@@ -1034,6 +1034,7 @@ class TrainerCiFar(object):
     def _save_model_ckpt(self, acc, epoch, suffix=""):
         from input_preprocessing import student_preprocessing_metadata
         from measured_pooling import pooling_metadata
+        from voltage_rails import metadata as rail_metadata
         save_to = os.path.join(self.save_path, self.model_name)
         os.makedirs(save_to, exist_ok=True)
         save_pth_path = os.path.join(str(save_to), self.model_name + suffix)
@@ -1048,6 +1049,7 @@ class TrainerCiFar(object):
         if parametrize_flag:
             logging.warning("Model Includes parametrized module, saving the non-parametrized model with param baked in.")
             flat_state = {
+                'voltage_rails': rail_metadata(self.model),
                 'measured_pooling': pooling_metadata(self.model),
                 'student_preprocessing': student_preprocessing_metadata(self),
                 'net': flat_model.state_dict(),
@@ -1065,6 +1067,7 @@ class TrainerCiFar(object):
             save_pth_path = os.path.join(str(save_to), self.model_name + "_full_param" + suffix)
 
         state = {
+            'voltage_rails': rail_metadata(self.model),
             'measured_pooling': pooling_metadata(self.model),
             'student_preprocessing': student_preprocessing_metadata(self),
             'net': self.model.state_dict(),
