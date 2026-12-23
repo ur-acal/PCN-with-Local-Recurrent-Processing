@@ -25,7 +25,32 @@ fi
 # ---- Conda activation (non-interactive safe) ----
 if [[ "${IS_SLURM:-1}" == 1 ]]; then
   source activate base
-  conda activate scanbase
+  conda activate scanbase || exit 1
+
+  # Check the allocated GPU before Python can silently fall back to CPU.
+  printf 'CUDA startup check: host=%s job=%s CUDA_VISIBLE_DEVICES=%s\n' \
+    "$(hostname)" "${SLURM_JOB_ID:-unset}" "${CUDA_VISIBLE_DEVICES:-unset}"
+  for cuda_attempt in 1 2 3; do
+    printf 'CUDA probe attempt %s/3\n' "$cuda_attempt"
+    if python -u - <<'PY'
+import torch
+
+torch.cuda.init()
+torch.ones(1, device="cuda:0")
+torch.cuda.synchronize()
+print(f"CUDA probe passed: {torch.cuda.get_device_name(0)}")
+PY
+    then
+      break
+    fi
+    if [[ "$cuda_attempt" == 3 ]]; then
+      printf 'ERROR: CUDA startup probe failed after 3 attempts; stopping before the pipeline starts.\n' >&2
+      nvidia-smi -L >&2 || true
+      exit 1
+    fi
+    printf 'CUDA probe failed; retrying in 15 seconds.\n' >&2
+    sleep 15
+  done
 fi
 
 ##########################################################################

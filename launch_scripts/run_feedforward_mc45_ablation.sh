@@ -10,11 +10,22 @@
 # PCN-equivalent 45-corner evaluation for a physical feedforward CNN.
 set -e
 
+if [[ "${IS_SLURM:-0}" == 1 && "${CONDA_DEFAULT_ENV:-}" != scanbase ]]; then
+  source activate base
+  conda activate scanbase
+fi
+
 REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 cd "${REPO_ROOT}"
 
 MODEL_NAME="${MODEL_NAME:?MODEL_NAME is required}"
 MODEL_CKPT="${MODEL_CKPT:?MODEL_CKPT is required}"
+
+# Shards may be submitted before the dependent training job selects its scale.
+if [[ -n "${ONE_OVER_Q_FILE:-}" ]]; then
+  [[ -s "$ONE_OVER_Q_FILE" ]] || { echo "Missing q selection: $ONE_OVER_Q_FILE" >&2; exit 1; }
+  ONE_OVER_Q="$(<"$ONE_OVER_Q_FILE")"
+fi
 
 cmd=(
   python -u scripts/run_feedforward_mc45_ablation.py

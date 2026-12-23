@@ -1,7 +1,7 @@
 #!/bin/bash
 
-REPO_ROOT="/scratch/rzeng7/repos/PCN-with-Local-Recurrent-Processing"
-SBATCH_SCRIPT="${REPO_ROOT}/launch_scripts/run_mc45_toggle_ablation.sh"
+REPO_ROOT="${REPO_ROOT:-/scratch/rzeng7/repos/PCN-with-Local-Recurrent-Processing}"
+SBATCH_SCRIPT="${MC45_WORKER:-${REPO_ROOT}/launch_scripts/run_mc45_toggle_ablation.sh}"
 
 ###############################################################################################
 # running with
@@ -154,7 +154,7 @@ for ((shard = 0; shard < N_SHARDS; shard++)); do
     sbatch --parsable \
       --export=ALL,IS_SLURM=1,REPO_ROOT="${REPO_ROOT}",N_TRIALS="${N_TRIALS}",CORNER_IDS="${corner_ids}",OUTPUT_DIR="${output_dir}" \
       "${SBATCH_SCRIPT}"
-  )
+  ) || { echo "Failed to submit MC45 shard ${shard}" >&2; exit 1; }
   echo "submitted job ${jid}: shard=${shard}, corners=${corner_ids}"
   sleep "1"
 done

@@ -56,6 +56,9 @@ V_DD="${V_DD:-0.1}"
 ONE_OVER_Q="${ONE_OVER_Q:-1}"
 
 INPUT_PREPROCESS_ARGS=()
+if [[ -n "${IMG_TYPE:-}" ]]; then
+  INPUT_PREPROCESS_ARGS+=(--img_type "${IMG_TYPE}")
+fi
 if [[ -n "${INPUT_QUANT_BITS+x}" ]]; then
   INPUT_PREPROCESS_ARGS+=(--input_quant_bits "${INPUT_QUANT_BITS}")
 fi
@@ -140,6 +143,7 @@ mkdir -p "${OUTPUT_DIR}"
 {
   echo "MC45 resolved configuration"
   echo "model_name=${MODEL_NAME}"
+  echo "img_type=${IMG_TYPE:-infer_from_model_name}"
   echo "model_dir=${MODEL_DIR}"
   echo "ckpt=${CKPT}"
   echo "rhs_current_summary=${RHS_CURRENT_SUMMARY:-disabled}"

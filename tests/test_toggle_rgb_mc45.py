@@ -1,8 +1,10 @@
 """RGB MC45 forwarding without changing historical standalone inference."""
+import os
+import subprocess
 import sys
 from unittest.mock import patch
 
-from test_pcn_mc45_pipeline_options import resolve_eval
+from test_pcn_mc45_pipeline_options import ROOT, resolve_eval
 from scripts.run_toggle_nonideality_ablation import parse_args, build_command
 
 
@@ -38,3 +40,22 @@ def test_legacy_standalone_model_name_inference_is_unchanged():
             command = build_command(parse_args(), 'all_known')
         assert command[command.index('--task') + 1] == task
         assert command[command.index('--img_type') + 1] == img
+
+
+def test_standalone_worker_forwards_only_an_explicit_image_type(tmp_path):
+    python = tmp_path / 'python'
+    python.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$OUTPUT_DIR/argv"\n')
+    python.chmod(0o755)
+    env = dict(os.environ, PATH=f"{tmp_path}:{os.environ['PATH']}",
+               IS_SLURM='0', REPO_ROOT=str(ROOT), OUTPUT_DIR=str(tmp_path))
+    env.pop('IMG_TYPE', None)
+    for image in (None, 'rgb', 'CiFAIR'):
+        if image:
+            env['IMG_TYPE'] = image
+        subprocess.run(['bash', 'launch_scripts/run_mc45_toggle_ablation.sh'],
+                       cwd=ROOT, env=env, check=True, capture_output=True)
+        argv = (tmp_path / 'argv').read_text().splitlines()
+        if image is None:
+            assert '--img_type' not in argv
+        else:
+            assert argv[argv.index('--img_type') + 1] == image

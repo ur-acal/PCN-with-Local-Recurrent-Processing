@@ -844,7 +844,7 @@ for pooling_key in MEASURED_POOLING_MODE POOLING_BUFFER_SOURCE VOLTAGE_RAIL_MODE
       --gres=gpu:${GPUS_PER_JOB} \
       --export="${sbatch_exports}" \
       "${SBATCH_SCRIPT}"
-  )
+  ) || { echo "Failed to submit ${EXP}" >&2; exit 1; }
   echo "  -> job ${jid}"
   JOBS_BY_EXP["${EXP}"]+="${jid}:"
 }
@@ -994,6 +994,11 @@ done
 
 # In show-only mode: stop after printing all combs (CHAN_0, NUM_LAYERS)
 if (( SHOW_COMB_ONLY == 1 )); then
+  exit 0
+fi
+
+# A dependent campaign consumes the submitted IDs and handles its own results.
+if [[ "${SUBMIT_ONLY:-false}" == true ]]; then
   exit 0
 fi
 

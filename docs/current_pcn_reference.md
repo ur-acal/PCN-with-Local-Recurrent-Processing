@@ -23,6 +23,38 @@ when supported. If the request is ambiguous or conflicts with the pinned
 configuration, identify the ambiguity instead of silently selecting a different
 configuration. This rule applies to every TC and toggle command in this file.
 
+## BlueHive Slurm launch pattern
+
+Run the module swap in the BlueHive **Bash login shell**, then source the
+experiment launcher in parentheses. For example, the Section V PARCO command is
+
+```bash
+cd /scratch/rzeng7/repos/PCN-with-Local-Recurrent-Processing &&
+module swap slurm slurm/24.05.0.b1 &&
+( source ./launch_scripts/submit_parco_toggle.sh )
+```
+
+Use the same shell pattern with the recorded launcher for other BlueHive
+experiments. The parentheses isolate changes to the working directory, shell
+options and variables while inheriting the module-configured shell state.
+Starting a new interpreter with `bash script.sh`, `bash -lc`, or an executable
+script can lose shell-local Slurm setup. On BlueHive, this has caused partition
+lookup to fail even when `sbatch` was on `PATH`.
+
+Inside a launcher, export the job's settings in a subshell and **source the
+submission scheduler there**. The PCN pipeline sources
+`launch_scripts/slurm_search_config.sh`, the WRN pipeline sources
+`launch_scripts/slurm_search_feedforward_config.sh`, and the sharded MC45 launch
+sources `launch_scripts/slurm_run_mc45_toggle_ablation.sh`. Those schedulers use
+`sbatch` to submit the compute jobs. Preserve the selected recipe's logging
+and dependencies. A sourced launcher that needs its own path should use
+`${BASH_SOURCE[0]}`, since `$0` names the calling shell or script.
+
+The [PARCO submission regression test](../tests/test_parco_toggle_submission.py)
+rehearses the outer command and nested schedulers with a shell-local `sbatch`
+function. It checks shell inheritance and job dependencies without contacting
+BlueHive.
+
 ## TC RGB CIFAR-10 model launches
 
 This section is the copy-paste reference for the 22-layer, 16/32/64-channel
@@ -533,7 +565,7 @@ service/run manifest is
 
 ## Active toggle non-idealities: FT and Level-3 evaluation
 
-This table is the active-only audit for the current digital-head, cascode/1022
+This table is the active-only audit for the current analog-head, cascode/1022
 pinned commands below. “Same as FT” means
 the same source, sampling granularity, and resampling lifetime as the FT
 column. A *forward* is one full-model batch forward; a *validation pass* or
@@ -545,16 +577,16 @@ column. A *forward* is one full-model batch forward; a *validation pass* or
 | CiFAIR sensor noise | `MyNoiseCIFARDataset` generates noise when each image is read; a new realization is obtained on later reads. | Same as FT. The data RNG is explicitly reseeded with `data_seed + trial`, producing reproducibility. | Same as FT. |
 | Student-input quantization | Endpoint-inclusive 12-bit quantization after sensor noise: clamp each input element to `[0,1]`, round to one of 4096 codes. | Same as FT. | Same as FT. |
 | PC FF/FB weight quantization and scale quantization | Symmetric 5-bit QAT for every PC layer's FF and FB tensor (`q_hi=15`). One scale is computed per tensor and quantized with `WEIGHT_QUANT_FACTOR_BITS=1`; recomputed before each forward as weights change. | Load the baked 5-bit FF/FB weights and their saved per-tensor scales. Level 3 realizes every integer weight as up to 15 pulse slices. | Same as FT. |
-| Digital final classifier | Signed 8-bit input ADC, signed 8-bit weights and 32-bit accumulator; no bias. Independent Gaussian noise with std 0.5 ADC LSB is added per batch item and pooled feature before ADC quantization, on every forward. No analog-head coupler, spin, current-noise or DTC model. | Same as FT; ADC noise remains 0.5 LSB, without corner-temperature scaling. | Same as FT. |
+| Analog final classifier | Bias-free feedforward readout after global pooling. The head uses the physical feedforward mapping and 5-bit weight quantization. | The classifier runs the pulse-resolved feedforward computation with per-coupler assignments held for the trial. | Uses the dense FT readout. |
 | Measured ReLU | `1022_RELU_Voltage`, piecewise-linear, all activation sites including the final ReLU. Each forward samples one common PVT corner with nonlinear-R/pooling, then assigns one of its 100 curves per spin/site, shared across batch items and cycles; assignments redraw next forward. V0/V1/V2 outputs subtract 0.588/0.600/0.612 V before coordinate scaling; inputs/outputs are rail-clamped. | Per-spin curves from the selected PVT corner's 1022 CSV, fixed throughout the trial. The same V0/V1/V2 offsets apply. | Per-spin assignments redraw every validation forward from the full 4500-curve bank. Corner coupling is inactive; this is not one fixed assignment for the whole pass. |
 | Nonlinear coupler R(V) | Exact `coupler_low_volt_cascode` empirical conductance curves. Each forward samples a common corner; each layer draws distinct FF/FB curves without replacement from its 100 curves. One curve per FF/FB tensor, shared across spatial couplers and batch items; redraw next forward. | Empirical sampling with replacement from the selected corner, one curve per physical coupler, fixed for the trial. Both FF and FB convolutions are unrolled. | One FF/FB curve pair per layer from the full 4500-curve bank, fixed for the whole pass; no common corner restriction. |
-| Measured average pooling | From the same forward's selected cascode corner. One empirical curve per output channel and pooling window, shared by all inputs in that window and batch items; redraw every training forward. Applies to both intermediate average pools and GAP. | Same per-window granularity, from the selected corner and fixed for the trial. Different pooling sites have separate assignments. | Fresh assignments from the full all-corner cascode bank, fixed for the whole pass; no common corner restriction. |
+| Measured average pooling | Ideal average pooling followed by one `pooling_buffer_200` curve per output channel and spatial site, shared across batch items. Samples from the coupled corner and redraws every training forward. Applies to intermediate pooling and GAP. | Same per-output granularity. Uses the selected corner and holds assignments fixed for the trial. | Samples from the full buffer bank and holds assignments fixed for the validation pass. |
 | Spin variation | Mean 1.0, standard deviation 0.10. Per-spin sampled and redrawn every training forward. | Uses the selected PVT corner's characterized mean and standard deviation. Per-spin sampled, but factors remain fixed for the whole trial and are redrawn next trial. | Per-spin sampled and fixed for the whole pass. |
 | Fast summing-current noise | ASD `0.6e-12 A/sqrt(Hz)`. Sampled a (B, C, H, W) noise tensor from Gaussian distribution per toggle y or z update step. | The selected corner's temperature rescales the ASD by `sqrt(T/298.15)`. Sampled a (B, C, H, W) noise tensor from Gaussian distribution per pulse slice. | Same as FT. |
 | Fast coupler-current noise | ASD `0.6e-12 A/sqrt(Hz)`. Sampled a (B, C, H, W) noise tensor per toggle y or z update step from a Gaussian distribution whose variance is derived from the sum of incoming quantized pulse levels. | Temperature-scaled as above. Sampled a (B, C, H, W) noise tensor per pulse slice from a Gaussian distribution whose variance is determined by the active physical couplers, including fractional DTC duty. | Same as FT. |
 | DTC fixed pulse-width PVT variation | Inactive in Level-2 FT. | Active. The selected PVT corner supplies pulse-width mean/std relative to the minimum pulse width. One fixed width sample is drawn per dense FF/FB kernel coefficient; spatially unrolled copies of that coefficient share it. It is fixed over the whole trial. Fixed leading-edge variation is configured as zero. | Same as FT. |
 | DTC edge jitter | Inactive in Level-2 FT. | Active with leading- and falling-edge std 0.005 in minimum-pulse-slice units. One sample per dense FF/FB kernel coefficient (shared by its spatial copies), redrawn for each y/z stage invocation. | Same as FT. |
-| Voltage-rail saturation | Every Level-2 toggle y/z stage update is clamped to `[-V_DD,+V_DD]`; measured-ReLU coordinates and output are also clamped. | Same rails, but y/z state is clamped after every pulse slice. | Same as FT. |
+| Voltage-rail saturation | The sampled network corner sets the signed physical rail to ±0.588/0.600/0.612 V for V0/V1/V2. Level-2 y/z stage updates use that rail. | The evaluation corner sets the rail. Level-3 y/z state is clamped after every pulse slice. | Mixed-corner validation uses the reference ±0.6 V rail. |
 
 The physical operating point common to these paths is `V_DD=0.6 V`, five
 toggle cycles, nominal `y_time=z_time=10 ns`, `R=67 kohm`, `C=500 fF`,
@@ -596,7 +628,7 @@ in both stages by setting `WARMUP_PRETRAIN=5` and `WARMUP_FT=5`.
 ```bash
 # Reference architecture:
 #   C24->48->96, stage depths 4:5:4, pooling before each expansion.
-#   Final linear layer is digital with 0.5-LSB noise and no bias.
+#   Final linear layer is analog and bias-free from PT through MC45.
 #   Pretraining uses the fixed measured 1022 MC18 ReLU.
 #   FT samples one hardware corner per forward; nonlinear-R, measured pooling,
 #   and random-per-forward per-spin measured ReLUs all use that corner.
@@ -642,15 +674,13 @@ in both stages by setting `WARMUP_PRETRAIN=5` and `WARMUP_FT=5`.
 #   ONE_STAGE_POOL_MODE=search # Or no_pool
 #   NUM_COMB_PER_NUM_LAYER=2
 #
-# Use FINAL_HEAD_TYPE="digital" or "analog"
-# FINAL_ADC_NOISE_LSB=0.5 for digital head noise
-
 mkdir -p logs/scheduler_slurm
 
 for task in cifar100 cifar10
 do
-  run_tag="C${task#cifar}_C96L16_cc_1022_cascode_R67k_vdd0p6_q6_digital"
+  run_tag="C${task#cifar}_C96L16_cc_1022_cascode_R67k_vdd0p6_q6_analog"
   [[ "$task" == cifar10 ]] && run_tag+="_lrfix"
+  run_tag+="_buf200_crail"
 
 (
   export TOGGLE_MODE=odexinit \
@@ -677,6 +707,10 @@ do
          INPUT_QUANT_BITS=12 \
          CENTER_STUDENT_INPUT=false \
          ENABLE_MEASURED_POOLING=true \
+         MEASURED_POOLING_MODE=buffer \
+         POOLING_BUFFER_SOURCE=hardware_data/mc_45_corners/pooling_buffer_200 \
+         VOLTAGE_RAIL_MODE=corner \
+         CORNER_SUPPLY_VOLTAGES=1.176:1.200:1.224 \
          WEIGHT_QUANT_FACTOR_BITS=1 \
          MISMATCH_LEVEL=0.0 \
          ENOB=none \
@@ -689,8 +723,7 @@ do
          SEARCH_ARCH=default \
          PCN_CHAN_0_LIST=24 \
          PCN_NUM_LAYERS_LIST=16 \
-         FINAL_HEAD_TYPE="digital" \
-         FINAL_ADC_NOISE_LSB=0.5 \
+         FINAL_HEAD_TYPE=analog \
          LINEAR_BIAS=false \
          FINAL_EVAL_ONLY=true \
          POST_FT_EVAL_CKPT=last \
@@ -723,10 +756,8 @@ corner coupling is inactive: nonlinear-R/pooling assignments span the all-corner
 banks and remain fixed for the pass, while per-spin ReLU assignments redraw
 from the full activation bank on every validation forward.
 
-Classifier head type also affects pretraining: with this fixed timing, analog
-pretraining applies a head gain of `T_y/(RC)≈0.2985`, while digital pretraining does
-not. Reusing an analog-pretrained checkpoint for digital FT loads its weights
-correctly but introduces a `3.35x` classifier-logit scale change at the FT boundary.
+Pretraining applies the analog classifier gain `T_y/(RC)≈0.2985` at the pinned
+10 ns phase time. Fine-tuning uses the analog-head PT checkpoint.
 
 The automatic post-FT evaluation pins two complementary references with 5 trials
 each: FS_V0_T0 as the adverse corner and FS_V2_T1 as the average corner. Reporting
@@ -735,8 +766,8 @@ optimistic representation of corner robustness.
 
 ### Opt-in ideal average pooling plus measured output buffer
 
-The default remains the existing resistance-based measured pooling. To test
-the alternative without changing other hardware settings, add:
+The framework default is resistance-based measured pooling. The pinned Slurm
+commands select the 200-point buffer explicitly:
 
 ```bash
 export ENABLE_MEASURED_POOLING=true
@@ -765,11 +796,12 @@ trial, sampled with replacement, and redrawn next trial.
 
 For physical pooled voltage `p`, selected curve `B`, and that curve's supply `S`:
 `u = clamp(p + S/2, 0, S)`;
-`y = clamp(clamp(B(u), 0, S) - S/2, -v_dd, v_dd)`.
-There is no gain/normalization or resistance weighting. The separately passed
-model `v_dd` is deliberately retained for now; making all model rails follow
-the actual corner supply is a separate future change. V0/V1/V2 supplies are
-1.176/1.200/1.224 V, and T0/T1/T2 are -20/25/85 C.
+`y = clamp(clamp(B(u), 0, S) - S/2, -h, h)`, where `h` is the effective
+model rail. In the pinned `corner` mode, a known network corner sets `h` to
+half its configured supply. Without a single network corner, `h = v_dd`.
+The reference `v_dd` still sets scaling and ADC calibration. See the
+[corner voltage rail contract](corner_voltage_rails_plan.md).
+V0/V1/V2 supplies are 1.176/1.200/1.224 V, and T0/T1/T2 are -20/25/85 C.
 
 The original `pooling_buffer` folder is unchanged. `pooling_buffer_200` retains
 200 adaptive native rows per file, 100 curves per corner, all 45 corners.
@@ -819,15 +851,24 @@ assigning a population-level effect size.
 
 ## Main-model 45-corner SLURM evaluation
 
-The pinned evaluation checkpoint is the **last** checkpoint of the
-C24→48→96, 4:5:4 cascode + 1022 model on each dataset. It has a digital final classifier with
-0.5-LSB noise, no classifier bias, and all ReLUs measured, including the final
-ReLU. These settings are restored from checkpoint metadata when no overrides
-are exported; no extra head/activation arguments are needed.
+To refresh all Section V results, use the PARCO command in the
+[BlueHive Slurm launch pattern](#bluehive-slurm-launch-pattern).
+It uses the paper's PCN96 and WRN27 launches on RGGB CiFAIR and unnormalized
+RGB CIFAR. Each of the eight PT jobs feeds an adapted FT. The four RGGB PTs
+also feed a raw FT with the representative
+MC66 coupler and MC42 ReLU. Each last FT checkpoint releases four MC45 jobs
+with ten trials per corner. RGGB raw and adapted results supply Figure 4,
+RGGB adapted results also supply Figure 5, and RGB adapted results supply
+Table I. Submission logs are in `logs/scheduler_slurm/parco_toggle_<RUN_ID>/`.
 
-Relative to the former full-range + 0906 pin, the hardware changes are the two
-banks, nominal R=67 kΩ, VDD=0.6 V, and one_over_q=6; the remaining evaluation
-controls are unchanged. The evaluator reconstructs the architecture from
+The pinned evaluation checkpoint is the **last** checkpoint of the
+C24→48→96, 4:5:4 cascode + 1022 model on each dataset. The command selects
+the analog final classifier. The checkpoint supplies the bias-free configuration
+and the measured 1022 activation scope, including the final ReLU.
+
+The hardware settings include the cascode and 1022 banks, nominal R=67 kΩ,
+reference VDD=0.6 V, one_over_q=6, buffer pooling, and corner-specific rails.
+The evaluator reconstructs the architecture from
 `MODEL_NAME`. Verify
 `MODEL_DIR` against the path printed by training because identical model names
 do not imply identical checkpoints. `UNITLESS_MEASURED_PULLBACK_MODE` is a
@@ -839,12 +880,13 @@ mkdir -p logs/scheduler_slurm
 for task in cifar100 cifar10
 do
   if [[ "$task" == cifar100 ]]; then
-    run_tag=C100_C96L16_cc_1022_cascode_R67k_vdd0p6_q6_digital
+    run_tag=C100_C96L16_cc_1022_cascode_R67k_vdd0p6_q6_analog
     model_name=TIMMQAT5bNoneaNT0p0mulTIMMPCNetNoBatchNorm_PCConvReLU6_0.0eps_ToggleODEXInitFFFB_dopri5Solver_1.75TEnd_0.0001Tol_0.001WD_128BS_0.01LR_C100_3K1S96C_0.25Dropout_16Layers4l5l4_2Pool_srrlDistill_a0p3_t2p0_CiFAIR_1REP
   else
-    run_tag=C10_C96L16_cc_1022_cascode_R67k_vdd0p6_q6_digital_lrfix
+    run_tag=C10_C96L16_cc_1022_cascode_R67k_vdd0p6_q6_analog_lrfix
     model_name=TIMMQAT5bNoneaNT0p0mulTIMMPCNetNoBatchNorm_PCConvReLU6_0.0eps_ToggleODEXInitFFFB_dopri5Solver_1.75TEnd_0.0001Tol_0.001WD_128BS_0.005LR_3K1S96C_0.25Dropout_16Layers4l5l4_2Pool_srrlDistill_a0p3_t2p0_CiFAIR_1REP
   fi
+  run_tag+="_buf200_crail"
 
 (
   export SBATCH_TIMELIMIT=12:00:00 \
@@ -854,6 +896,7 @@ do
          MODEL_NAME="$model_name" \
          MODEL_DIR="saved_ckpt_runs/${run_tag}_iq12_toggle_odexinit" \
          CKPT=last \
+         FINAL_HEAD_TYPE=analog \
          WEIGHT_QUANT_FACTOR_BITS=1 \
          FULL_45_CORNER_C=500e-15 \
          MC_COUPLER_NONLINEAR_VARIATION_SOURCE=coupler_low_volt_cascode \
@@ -870,6 +913,10 @@ do
          INPUT_QUANT_BITS=12 \
          CENTER_STUDENT_INPUT=false \
          ENABLE_MEASURED_POOLING=true \
+         MEASURED_POOLING_MODE=buffer \
+         POOLING_BUFFER_SOURCE=hardware_data/mc_45_corners/pooling_buffer_200 \
+         VOLTAGE_RAIL_MODE=corner \
+         CORNER_SUPPLY_VOLTAGES=1.176:1.200:1.224 \
          ENOB=none
   source ./launch_scripts/slurm_run_mc45_toggle_ablation.sh
 ) > "logs/scheduler_slurm/slurm_mc45_${run_tag}_last.log" 2>&1 < /dev/null &
@@ -911,12 +958,13 @@ mkdir -p logs/local_runs
 
 (
   export MODEL_NAME=TIMMQAT5bNoneaNT0p0mulTIMMPCNetNoBatchNorm_PCConvReLU6_0.0eps_ToggleODEXInitFFFB_dopri5Solver_1.75TEnd_0.0001Tol_0.001WD_128BS_0.01LR_C100_3K1S96C_0.25Dropout_16Layers4l5l4_2Pool_srrlDistill_a0p3_t2p0_CiFAIR_1REP \
-         MODEL_DIR=saved_ckpt_runs/C100_C96L16_cc_1022_cascode_R67k_vdd0p6_q6_digital_iq12_toggle_odexinit \
+         MODEL_DIR=saved_ckpt_runs/C100_C96L16_cc_1022_cascode_R67k_vdd0p6_q6_analog_buf200_crail_iq12_toggle_odexinit \
          CKPT=last \
+         FINAL_HEAD_TYPE=analog \
          N_TRIALS=10 \
          BASE_SEED=20260723 \
          CORNER_IDS="FS_V0_T0 FS_V2_T1" \
-         OUTPUT_DIR=results/C100_C96L16_cc_1022_cascode_R67k_vdd0p6_q6_digital_last_FS_V0_T0_FS_V2_T1 \
+         OUTPUT_DIR=results/C100_C96L16_cc_1022_cascode_R67k_vdd0p6_q6_analog_buf200_crail_last_FS_V0_T0_FS_V2_T1 \
          WEIGHT_QUANT_FACTOR_BITS=1 \
          FULL_45_CORNER_C=500e-15 \
          MC_COUPLER_NONLINEAR_VARIATION_SOURCE=coupler_low_volt_cascode \
@@ -933,12 +981,16 @@ mkdir -p logs/local_runs
          INPUT_QUANT_BITS=12 \
          CENTER_STUDENT_INPUT=false \
          ENABLE_MEASURED_POOLING=true \
+         MEASURED_POOLING_MODE=buffer \
+         POOLING_BUFFER_SOURCE=hardware_data/mc_45_corners/pooling_buffer_200 \
+         VOLTAGE_RAIL_MODE=corner \
+         CORNER_SUPPLY_VOLTAGES=1.176:1.200:1.224 \
          ENOB=none \
          IS_SLURM=0 \
          DATALOADER_NUM_WORKERS=2
 
   nohup bash ./launch_scripts/run_mc45_toggle_ablation.sh
-) > logs/local_runs/C100_C96L16_cc_1022_cascode_R67k_vdd0p6_q6_digital_last_FS_V0_T0_FS_V2_T1.log 2>&1 < /dev/null &
+) > logs/local_runs/C100_C96L16_cc_1022_cascode_R67k_vdd0p6_q6_analog_buf200_crail_last_FS_V0_T0_FS_V2_T1.log 2>&1 < /dev/null &
 
 echo "Evaluation PID: $!"
 ```
