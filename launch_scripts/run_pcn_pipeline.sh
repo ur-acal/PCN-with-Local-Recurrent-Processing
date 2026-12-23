@@ -14,6 +14,22 @@ _run_pcn_pipeline() {
   if [[ "${IS_SLURM:-0}" == 1 ]]; then
     source activate base || return
     conda activate scanbase || return
+    export PCN_PIPELINE_REQUIRE_CUDA=1
+    printf 'CUDA startup check: host=%s job=%s CUDA_VISIBLE_DEVICES=%s\n' \
+      "$(hostname)" "${SLURM_JOB_ID:-unset}" "${CUDA_VISIBLE_DEVICES-unset}"
+    local cuda_attempt
+    for cuda_attempt in 1 2 3; do
+      printf 'CUDA probe attempt %s/3\n' "$cuda_attempt"
+      if python -c 'from pcn_pipeline import check_worker_cuda; check_worker_cuda()'; then
+        break
+      fi
+      if [[ "$cuda_attempt" == 3 ]]; then
+        echo 'CUDA failed all three attempts. Stopping the GPU worker.' >&2
+        nvidia-smi -L >&2 || true
+        return 1
+      fi
+      sleep 15
+    done
   fi
   # Source the proven workers in this very shell, without activating twice.
   export IS_SLURM=0

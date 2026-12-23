@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import sys
 import tarfile
 
 REPO = Path(__file__).resolve().parent
@@ -23,6 +24,21 @@ CONFIG_KEYS = (
     'TEST_BS', 'MUL_LEVELS', 'MAX_ADD_LEVELS', 'RMS_ADD_LEVELS', 'BN_EVAL_MODE',
     'NOISE_TO_BN', 'REHEARSAL_ROOT',
 )
+
+
+def check_worker_cuda():
+    """Exercise the allocated GPU in the probe and in each Slurm model process."""
+    if os.environ.get('PCN_PIPELINE_REQUIRE_CUDA') != '1':
+        return
+    import torch
+    print(f'CUDA check: python={sys.executable} torch={torch.__version__} '
+          f'build_cuda={torch.version.cuda}', flush=True)
+    torch.cuda.init()
+    torch.ones(1, device='cuda:0')
+    torch.cuda.synchronize()
+    if not torch.cuda.is_available():
+        raise RuntimeError('GPU worker would select CPU because torch.cuda.is_available() is false.')
+    print(f'CUDA probe passed: {torch.cuda.get_device_name(0)}', flush=True)
 
 
 def write_json(path, value):

@@ -25,7 +25,7 @@ module() {
     local count
     count=$(wc -l < calls)
     printf '%s|%s|%s|%s|%s|%s\n' "$STAGE" "$DATASET_NAME" "$ARCHITECTURE" \
-      "$PIPELINE_JOB_DIR" "$ODE_BLOCK/$OFFSET_EPS/$AVG_POOLING/$METHOD/$T_END" "$*" >> calls
+      "$PIPELINE_JOB_DIR" "$ODE_BLOCK/$OFFSET_EPS/$AVG_POOLING/$METHOD/$T_END/$WARMUP_EPOCH" "$*" >> calls
     printf '%s;bluehive\n' "$((1000 + count))"
   }
 }
@@ -49,7 +49,7 @@ module swap slurm slurm/24.05.0.b1 && ( source ./launch_scripts/submit_fp_s2_mis
             for jid, (row, record) in enumerate(zip(rows, manifest), start=1000):
                 stage, dataset, size, job_dir, recipe, flags = row.split('|')
                 args = flags.split()
-                self.assertEqual(recipe, 'S2NoisyIYAsXZAs0/0/true/dopri5/1.75')
+                self.assertEqual(recipe, 'S2NoisyIYAsXZAs0/0/true/dopri5/1.75/20')
                 self.assertEqual(record.split('\t'), [f'{jid};bluehive', 'PCNetNoBatchNorm',
                                                      dataset, size.removeprefix('WRN_'), job_dir])
                 self.assertIn('--parsable', args)

@@ -15,6 +15,40 @@ import pcn_pipeline as pipeline
 
 
 class PipelineTests(unittest.TestCase):
+    def test_slurm_worker_stops_before_creating_job_without_visible_gpu(self):
+        shell = r'''
+conda() { return 0; }
+source() {
+  if [[ "$1" == activate ]]; then return 0; fi
+  builtin source "$@"
+}
+sleep() { [[ "$1" == 15 ]]; }
+source ./launch_scripts/run_pcn_pipeline.sh
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            job = Path(directory) / 'job'
+            env = dict(os.environ, REPO_ROOT=str(pipeline.REPO), PIPELINE_JOB_DIR=str(job),
+                       PATH=str(Path(sys.executable).parent) + ':' + os.environ['PATH'],
+                       IS_SLURM='1', STAGE='train', CUDA_VISIBLE_DEVICES='')
+            result = subprocess.run(['bash', '-c', shell], cwd=pipeline.REPO, env=env,
+                                    capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout.count('CUDA probe attempt'), 3)
+            self.assertIn('Stopping the GPU worker', result.stderr)
+            self.assertFalse(job.exists())
+
+    def test_train_and_eval_check_cuda_in_the_actual_model_process(self):
+        from ode_inference import run_ode_inference
+        from train_ode_cifar import main
+
+        with patch.dict(os.environ, PCN_PIPELINE_REQUIRE_CUDA='1'), \
+                patch('torch.cuda.init', side_effect=RuntimeError('CUDA unavailable')):
+            for entry, argv in ((main, ['train']), (run_ode_inference,
+                                 ['eval', '--model_dir', '.', '--model_name', 'test'])):
+                with self.subTest(entry=entry.__name__), patch.object(sys, 'argv', argv):
+                    with self.assertRaisesRegex(RuntimeError, 'CUDA unavailable'):
+                        entry()
+
     def test_two_state_solver_preserves_signed_z(self):
         import torch
         from ode_pc import S2NoisyIYAsXZAs0

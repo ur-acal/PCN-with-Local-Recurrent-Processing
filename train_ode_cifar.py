@@ -520,7 +520,8 @@ def _get_feature_kd_trainer(args):
 
 def main():
     args = get_args()
-    from pcn_pipeline import validate_training_paths
+    from pcn_pipeline import check_worker_cuda, validate_training_paths
+    check_worker_cuda()
     validate_training_paths(args)
     if args.seed is not None:
         import random

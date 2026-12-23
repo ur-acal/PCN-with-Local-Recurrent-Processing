@@ -520,11 +520,12 @@ def run_test_only(args, test_dataloader, ckpt_path, pc_conv, device, return_net=
 
 def run_ode_inference():
     args = parse_args()
+    from pcn_pipeline import check_worker_cuda, require_real_path
+    check_worker_cuda()
     if args.rehearsal_root:
         from pcn_pipeline import rehearse_evaluation
         rehearse_evaluation(args)
         return
-    from pcn_pipeline import require_real_path
     require_real_path(args.model_dir)
     if args.bn_eval_mode == "paired":
         from pcn_bn_evaluation import run_paired_bn_evaluation

@@ -283,6 +283,8 @@ module swap slurm slurm/24.05.0.b1 &&
 
 The launcher submits eight 300-epoch training jobs for the no-BN AvgPool
 `S2NoisyIYAsXZAs0` model with Dopri5, `T_END=1.75` and `OFFSET_EPS=0`.
+The S2 retry uses 20 epochs of learning-rate warmup to test early training stability.
+The original S2 campaign used 5.
 It crosses CIFAR-10/100 with sizes 16-2, 16-4, 28-2 and 28-4. Each training job
 requests 10 days. A separate 24-hour RGB evaluation job depends on that model's
 training ID through `--dependency=afterok:<id>`. It verifies the best checkpoint
