@@ -50,7 +50,9 @@ sources `launch_scripts/slurm_run_mc45_toggle_ablation.sh`. Those schedulers use
 `logs/slurm_jobs/slurm_<job-id>.out`. The eight pretraining jobs can start
 independently. Each fine-tuning submission passes `--dependency=afterok:<PT-id>`
 to `sbatch`. Each of its four MC45 shards passes `--dependency=afterok:<FT-id>`
-for that same branch. The schedulers translate the launcher's
+for that same branch. Each pretraining and fine-tuning job requests 10 days.
+Each MC45 shard requests 12 hours for CiFAIR or 24 hours for RGB.
+The schedulers translate the launcher's
 `SBATCH_DEPENDENCY` variable into this command-line option. On BlueHive,
 `squeue -j <pending-job-id> -o '%i %T %E'` shows the registered dependency.
 A sourced launcher that needs its own path should use

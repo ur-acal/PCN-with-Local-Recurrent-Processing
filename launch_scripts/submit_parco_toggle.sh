@@ -89,7 +89,7 @@ submit_branch() (
 for IMG_TYPE in CiFAIR rgb; do
   for TASK in cifar10 cifar100; do
     for model in pcn96 wrn27; do (
-      export IMG_TYPE TASK SBATCH_TIMELIMIT=24-00:00:00
+      export IMG_TYPE TASK SBATCH_TIMELIMIT=10-00:00:00
       parent="C${TASK#cifar}_${IMG_TYPE}_${model}_analog_buf200_crail_${run_id}"
       export EXP_PREFIX="${parent}_pt" mode=pretrain_only
       export TEACHER_CKPT="./checkpoint/efficientnet_v2_l_${TASK}_${IMG_TYPE}_OldNoTimm_MatchDistill.pth"

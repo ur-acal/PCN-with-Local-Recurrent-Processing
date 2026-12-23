@@ -31,7 +31,7 @@ module() {
         for arg in "$@"; do
             case "$arg" in --dependency=*) dependency=${arg#--dependency=} ;; esac
         done
-        printf '%s %s %s\n' "${worker##*/}" "$EXP_PREFIX" "$dependency" >> calls
+        printf '%s %s %s %s\n' "${worker##*/}" "$EXP_PREFIX" "$dependency" "$SBATCH_TIMELIMIT" >> calls
         wc -l < calls
     }
 }
@@ -41,7 +41,7 @@ module swap slurm slurm/24.05.0.b1 && ( source ./launch_scripts/submit_parco_tog
     subprocess.run(['bash', '-c', shell], cwd=tmp_path, check=True, timeout=30,
                    env={'PATH': f'{tmp_path}:/usr/bin:/bin', 'HOME': str(tmp_path)})
     jobs = [line.split() for line in calls.read_text().splitlines()]
-    workers = Counter(worker for worker, _, _ in jobs)
+    workers = Counter(job[0] for job in jobs)
     assert workers == {
         'run_kdcrd_then_ft.sbatch': 10, 'feedforward_pretrain_then_ft.sbatch': 10,
         'run_mc45_toggle_ablation.sh': 24, 'run_feedforward_mc45_ablation.sh': 24,
@@ -53,14 +53,16 @@ module swap slurm slurm/24.05.0.b1 && ( source ./launch_scripts/submit_parco_tog
 
     training_ids = {}
     shard_counts = Counter()
-    for job_id, (worker, experiment, dependency) in enumerate(jobs, start=1):
+    for job_id, (worker, experiment, dependency, time_limit) in enumerate(jobs, start=1):
         if worker.endswith('.sbatch'):
+            assert time_limit == '10-00:00:00'
             group, stage = experiment.rsplit('_', 1)
             expected = 'none' if stage == 'pt' else f"afterok:{training_ids[group + '_pt']}"
             assert dependency == expected
             assert experiment not in training_ids
             training_ids[experiment] = job_id
         else:
+            assert time_limit == ('24:00:00' if '_rgb_' in experiment else '12:00:00')
             assert dependency == f'afterok:{training_ids[experiment]}'
             shard_counts[experiment] += 1
     branches = {name for name in training_ids if not name.endswith('_pt')}
