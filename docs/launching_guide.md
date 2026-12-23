@@ -272,6 +272,35 @@ fake-training and all-three-condition evaluation pipeline.
 
 ## PCN Train-to-Mismatch Pipeline (Local and SLURM)
 
+### BlueHive Figure 1 extension — floating-point two-state PCNs
+
+From the `mismatch_analysis` checkout in your BlueHive Bash login shell, run
+
+```bash
+module swap slurm slurm/24.05.0.b1 &&
+( source ./launch_scripts/submit_fp_s2_mismatch.sh )
+```
+
+The launcher submits eight 300-epoch training jobs for the no-BN AvgPool
+`S2NoisyIYAsXZAs0` model with Dopri5, `T_END=1.75` and `OFFSET_EPS=0`.
+It crosses CIFAR-10/100 with sizes 16-2, 16-4, 28-2 and 28-4. Each training job
+requests 10 days. A separate 24-hour RGB evaluation job depends on that model's
+training ID through `--dependency=afterok:<id>`. It verifies the best checkpoint
+and runs the Figure 1 max-additive and multiplicative grids through 0.08 and 0.80,
+with ten fixed weight-mismatch draws per nonzero level and base seed 123.
+
+The launcher prints each experiment name and Slurm ID. Retrieve those lines from
+the recorded campaigns with
+
+```bash
+grep -H '^S2NoisyIYAsXZAs0_.*: [0-9]' logs/scheduler_slurm/fp_s2_mismatch_*/submit.log
+```
+
+Compute output is in `logs/slurm_jobs/slurm_<id>.out`. Checkpoints, mismatch
+results and the submission manifest are in `logs/pcn_pipeline/<campaign>/`.
+
+### General pipeline
+
 Use [launch_pcn_pipeline.sh](../launch_scripts/launch_pcn_pipeline.sh). It defaults to
 both `PCNetNoBatchNorm` and `PCNetBoundaryBN`, CIFAR-10/100, and WRN-like
 `16_2,16_4,28_2,28_4`: **16 independent model jobs**. Set `PCNS`, `DATASETS`,

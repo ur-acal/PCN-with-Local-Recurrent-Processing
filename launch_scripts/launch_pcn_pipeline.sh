@@ -31,6 +31,7 @@ _launch_pcn_pipeline() {
     mkdir "${RUN_ROOT}" || return
   fi
   export ODE_BLOCK="${ODE_BLOCK:-ODEXInitFFFB}" PCCONV="${PCCONV:-PCConv}"
+  export OFFSET_EPS
   export T_END="${T_END:-1.75}" METHOD="${METHOD:-dopri5}" AVG_POOLING="${AVG_POOLING:-false}"
   if [[ "${METHOD}" == euler ]]; then
     export N_STEPS="${N_STEPS:-5}"
@@ -45,7 +46,10 @@ _launch_pcn_pipeline() {
   export MAX_ADD_LEVELS="${MAX_ADD_LEVELS:-0,0.01,0.02,0.03,0.04,0.05,0.06,0.07,0.08,0.09,0.1}"
   export RMS_ADD_LEVELS="${RMS_ADD_LEVELS:-0.25,0.5,0.75,1.0,1.25}"
   export NOISE_TO_BN=false
-  local p d size depth width blocks stage_width i j inputs outputs pools job_id identity index
+  local p d size depth width blocks stage_width i j inputs outputs pools job_id identity index job_name
+  local -a slurm_options=()
+  [[ -z "${SBATCH_DEPENDENCY:-}" ]] || slurm_options+=("--dependency=${SBATCH_DEPENDENCY}")
+  [[ -z "${SBATCH_TIMELIMIT:-}" ]] || slurm_options+=("--time=${SBATCH_TIMELIMIT}")
   local pcns="${PCNS:-PCNetNoBatchNorm PCNetBoundaryBN}"
   local datasets="${DATASETS:-cifar10 cifar100}" sizes="${SIZES:-16_2 16_4 28_2 28_4}"
   if [[ "${stage}" != test ]]; then
@@ -85,13 +89,19 @@ _launch_pcn_pipeline() {
         export PIPELINE_JOB_DIR="${RUN_ROOT}/${p}/${d}/${size}/${identity}"
         if [[ "${backend}" == slurm ]]; then
           mkdir -p "${REPO_ROOT}/logs/slurm_jobs"
-          job_id=$(sbatch --parsable \
+          job_name="${ODE_BLOCK}_${p}_${d}_${size}_${stage}"
+          job_id=$(sbatch --parsable --job-name="${job_name}" "${slurm_options[@]}" \
             --chdir="${REPO_ROOT}" \
             --output="${REPO_ROOT}/logs/slurm_jobs/slurm_%j.out" \
             --gres=gpu:1 \
             --export=ALL,IS_SLURM=1 \
             "${REPO_ROOT}/launch_scripts/run_pcn_pipeline.sh") || return
-          printf '%s\t%s\t%s\t%s\t%s\n' "${job_id}" "${p}" "${d}" "${size}" "${PIPELINE_JOB_DIR}" >> "${RUN_ROOT}/submissions.tsv"
+          if [[ ! "$job_id" =~ ^[0-9]+(\;[^[:space:]]+)?$ ]]; then
+            echo "Unexpected sbatch --parsable response for ${job_name}: ${job_id}" >&2
+            return 1
+          fi
+          printf '%s\t%s\t%s\t%s\t%s\n' "${job_id}" "${p}" "${d}" "${size}" "${PIPELINE_JOB_DIR}" >> "${RUN_ROOT}/submissions.tsv" || return
+          printf '%s: %s\n' "${job_name}" "${job_id%%;*}"
           echo "submitted job ${job_id}: ${p} ${d} ${size}, stage=${stage}"
         else
           IS_SLURM=0 source "${REPO_ROOT}/launch_scripts/run_pcn_pipeline.sh" || return

@@ -20,7 +20,6 @@ from baseline.run_baseline import (
 from baseline.run_wrn_bn_recalibration_experiment import evaluate_with_predictions
 from inference_utils import get_test_data, load_and_prepare_model
 from pc_model import PC_CONV_CLASS
-from ode_pc import ODEBLOCK_CLASSES
 
 
 def evaluate_pair(model, test_loader, calibration_loader, device, cfg, model_name, level, trial):
@@ -44,7 +43,7 @@ def write_atomic(path, data):
 
 @torch.no_grad()
 def run_paired_bn_evaluation(args):
-    from ode_inference import get_t_end, seed_mismatch_trial
+    from ode_inference import get_t_end, inference_block_options, seed_mismatch_trial
 
     if (args.task not in {'cifar10', 'cifar100'} or args.img_type != 'rgb'
             or args.test_expanded or args.thermal_noise or args.ode_wrapper is not None
@@ -78,7 +77,7 @@ def run_paired_bn_evaluation(args):
         num_workers=args.calibration_num_workers, diagnostics_dir=str(output / 'bn_diagnostics'),
     )
     t_end = get_t_end(args)
-    ode_params = dict(ode_block=ODEBLOCK_CLASSES[args.ode_block], t_end=t_end,
+    ode_params = dict(**inference_block_options(args), t_end=t_end,
                       method=args.method, tol=args.tol, n_steps=args.n_steps,
                       ts_scale=args.ts_scale, mismatch_type=args.mismatch_type,
                       additive_scale_mode=args.additive_scale_mode)

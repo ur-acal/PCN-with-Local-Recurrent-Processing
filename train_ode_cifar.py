@@ -91,7 +91,7 @@ def get_args():
     p.add_argument("--n_steps", type=float, default=10, help="ODE solver number of steps")
     p.add_argument("--t_end", type=float, default=1.0, help="Stop time of the solver")
     p.add_argument("--offset_eps", type=float, default=None,
-                   help="Noise level of the offset or noise level of noise in sde (used in wrapper)")
+                   help="ODE block noise amplitude. S2NoisyIYAsXZAs0 defaults to zero.")
     p.add_argument("--patch_node", type=lambda s: None if s.lower() in {"none", ""} else int(s), default=None)
     p.add_argument("--patch_stride", type=lambda s: None if s.lower() in {"none", ""} else int(s), default=None)
     p.add_argument("--patch_cycle", type=lambda s: None if s.lower() in {"none", ""} else int(s), default=None)
@@ -630,7 +630,6 @@ def main():
         logging.info("name: {}, shape: {}, param count: {}".format(name, param.shape, param.numel()))
 
     # convert block to Neural ode
-    # Todo: The offset eps in ode_block is currently useless. Need to pass that to the wrapper.
     ode_kw, ode_kwargs = ["offset_eps", "sde_noise_type", "reuse_accepted_step_training", "patch_node", "patch_stride",
                           "patch_cycle", "patch_pad", "fold_scalar", "n_iters"], {}
     for _name, _val in vars(args).items():

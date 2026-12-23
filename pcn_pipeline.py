@@ -18,7 +18,7 @@ REPO = Path(__file__).resolve().parent
 CONFIG_KEYS = (
     'PCN', 'DATASET_NAME', 'ARCHITECTURE', 'MODEL_INDEX', 'INP_CHANNELS',
     'OUT_CHANNELS', 'MAX_POOL', 'PCCONV', 'ODE_BLOCK', 'T_END', 'METHOD',
-    'N_STEPS', 'AVG_POOLING', 'WARMUP_EPOCH', 'IS_TIMM', 'TIMM_SCHED',
+    'N_STEPS', 'OFFSET_EPS', 'AVG_POOLING', 'WARMUP_EPOCH', 'IS_TIMM', 'TIMM_SCHED',
     'REUSE_ACCEPTED_STEP_TRAINING', 'CONDITIONS', 'NOISY_TRIALS', 'BASE_SEED',
     'TEST_BS', 'MUL_LEVELS', 'MAX_ADD_LEVELS', 'RMS_ADD_LEVELS', 'BN_EVAL_MODE',
     'NOISE_TO_BN', 'REHEARSAL_ROOT',
@@ -106,12 +106,16 @@ def prepare(job, stage, lock_fd=None):
             raise RuntimeError(f'Another pipeline worker owns this job: {job}') from exc
     root = os.environ.get('REHEARSAL_ROOT')
     config = {key: os.environ.get(key, '') for key in CONFIG_KEYS}
+    if config['OFFSET_EPS'] or config['ODE_BLOCK'] == 'S2NoisyIYAsXZAs0':
+        config['OFFSET_EPS'] = str(float(config['OFFSET_EPS'] or 0.0))
     conditions = config['CONDITIONS'].split(',')
     if (not set(conditions) <= {'max_additive', 'multiplicative', 'rms_additive'}
             or len(conditions) != len(set(conditions))):
         raise ValueError('Choose unique max_additive, multiplicative, rms_additive conditions')
     if stage == 'test':
         previous = json.loads((job / 'config.json').read_text())
+        # Before OFFSET_EPS was recorded, this block always used 0.002.
+        previous.setdefault('OFFSET_EPS', '0.002' if previous['ODE_BLOCK'] == 'S2NoisyIYAsXZAs0' else '')
         if config != previous:
             raise ValueError('Test recipe differs from the training job configuration')
         handoff(job)
@@ -216,8 +220,7 @@ def rehearse_evaluation(args):
     import torch
     from types import SimpleNamespace
     from inference_utils import get_test_data, load_and_prepare_model
-    from ode_inference import get_t_end, seed_mismatch_trial
-    from ode_pc import ODEBLOCK_CLASSES
+    from ode_inference import get_t_end, inference_block_options, seed_mismatch_trial
     from pc_model import PC_CONV_CLASS
     from pcn_bn_evaluation import evaluate_pair
     from baseline.run_baseline import BNRecalibrationConfig, build_bn_calibration_loader
@@ -249,7 +252,7 @@ def rehearse_evaluation(args):
     loader = short_loader(get_test_data(args.test_bs, task=args.task, data_root=args.data_dir), args.test_bs)
     levels = [float(x) for x in args.noise_level_list.split(',')]
     level = max(levels)
-    ode_params = dict(ode_block=ODEBLOCK_CLASSES[args.ode_block], t_end=get_t_end(args),
+    ode_params = dict(**inference_block_options(args), t_end=get_t_end(args),
                       method=args.method, tol=args.tol, n_steps=args.n_steps, ts_scale=args.ts_scale,
                       mismatch_type=args.mismatch_type, additive_scale_mode=args.additive_scale_mode)
     with torch.no_grad():

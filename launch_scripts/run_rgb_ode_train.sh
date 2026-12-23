@@ -130,7 +130,7 @@ python train_ode_cifar.py \
   --num_epochs    300 \
   --warmup_epoch  "${WARMUP_EPOCH}" \
   --eval_every    5 \
-  --offset_eps    0.0 \
+  --offset_eps    "${OFFSET_EPS:-0.0}" \
   --inp_channels  "${INP[@]}" \
   --out_channels  "${OUT[@]}" \
   --max_pool      "${POOL[@]}" \

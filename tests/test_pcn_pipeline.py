@@ -15,6 +15,82 @@ import pcn_pipeline as pipeline
 
 
 class PipelineTests(unittest.TestCase):
+    def test_two_state_solver_preserves_signed_z(self):
+        import torch
+        from ode_pc import S2NoisyIYAsXZAs0
+        from pc_conv import PCConv, PCConvNoisy
+
+        # At y(0)=1, z(0)=0, these weights give y(t)=1 and z(t)=-t.
+        for conv, training in ((PCConv, True), (PCConvNoisy, False)):
+            with self.subTest(conv=conv.__name__), torch.set_grad_enabled(training):
+                layer = conv(1, 1, kernel_size=1, padding=0, bypass=False)
+                with torch.no_grad():
+                    layer.FFconv.weight.fill_(1)
+                    layer.FBconv.weight.fill_(-1)
+                block = S2NoisyIYAsXZAs0(pc_conv=layer, method='dopri5', t_end=1,
+                                          reuse_accepted_step_training=True)
+                block.train(training)
+                x = torch.ones(1, 1, 1, 1, requires_grad=training)
+                (y, z), times = block.forward_full_steps(x)
+                torch.testing.assert_close(y.flatten(), torch.ones_like(times))
+                torch.testing.assert_close(z.flatten(), -times)
+                if training:
+                    grad, = torch.autograd.grad(z[-1].sum(), x)
+                    torch.testing.assert_close(grad, -torch.ones_like(x))
+
+    def test_two_state_fp_noise_reaches_solver_only_when_requested(self):
+        import torch
+        from ode_inference import inference_block_options, parse_args
+        from pc_conv import PCConv
+
+        layer = PCConv(1, 1, kernel_size=1, padding=0, bypass=False)
+        argv = ['eval', '--model_dir', '.', '--model_name', 'test', '--ode_block', 'S2NoisyIYAsXZAs0']
+        x = torch.ones(1, 1, 2, 2)
+        with torch.no_grad(), torch.random.fork_rng(devices=[]):
+            layer.FFconv.weight.fill_(0.5)
+            layer.FBconv.weight.fill_(0.25)
+            for flags, eps in (([], 0.0), (['--offset_eps', '0'], 0.0), (['--offset_eps', '0.002'], 0.002)):
+                with self.subTest(flags=flags), patch.object(sys, 'argv', argv + flags):
+                    options = inference_block_options(parse_args())
+                    block = options.pop('ode_block')(pc_conv=layer, t_end=0.2, **options)
+                    torch.manual_seed(42)
+                    before = torch.get_rng_state()
+                    output = block(x)
+                    self.assertEqual(block.option_aca['eps'], eps)
+                    self.assertEqual(torch.equal(before, torch.get_rng_state()), eps == 0.0)
+                    if not flags:
+                        clean = output
+                    else:
+                        self.assertEqual(torch.equal(clean, output), eps == 0.0)
+                    torch.manual_seed(42)
+                    torch.testing.assert_close(block(x), output, rtol=0, atol=0)
+
+    def test_two_state_wrapper_noise_scale(self):
+        import torch
+        from ode_pc import ODEWrapper2State, S2NoisyIYAsXZAs0
+        from pc_conv import PCConv
+
+        layer = PCConv(1, 1, kernel_size=1, padding=0, bypass=False)
+        x = torch.ones(1, 1, 2, 2)
+        with torch.no_grad():
+            layer.FFconv.weight.fill_(4)
+            layer.FBconv.weight.fill_(-9)
+            for fp_eps in (0.0, 0.002):
+                block = S2NoisyIYAsXZAs0(pc_conv=layer, offset_eps=fp_eps)
+                wrapper = ODEWrapper2State(ode_block=block, quantize=False, R_max=None)
+                block.init_y(x)
+                scale = (4 * 4.16e-21 / wrapper.R) ** 0.5 / wrapper.C_fb
+                for sigma, weight_factor in zip(block.option_aca['eps'], (2, 3), strict=True):
+                    torch.testing.assert_close(sigma, torch.full_like(sigma, weight_factor * scale))
+
+            for enabled in (True, False):
+                block = S2NoisyIYAsXZAs0(pc_conv=layer)
+                wrapper = ODEWrapper2State(ode_block=block, quantize=False, R_max=None,
+                                           thermal_noise=enabled, offset_eps=0.05)
+                block.init_y(x)
+                expected = 0.05 / (wrapper.R * wrapper.C_fb) ** 0.5 if enabled else 0.0
+                self.assertAlmostEqual(block.option_aca['eps'], expected)
+
     def test_supported_training_and_evaluation_activation_preserve_zero_noise_logits(self):
         import torch
         from inference_utils import load_and_prepare_model
@@ -197,6 +273,21 @@ builtin source launch_scripts/run_pcn_pipeline.sh
                 pipeline.handoff(job)
             with self.assertRaises(ValueError):
                 pipeline.contained(job / 'checkpoints' / '..' / 'foreign.pth', job / 'checkpoints')
+
+    def test_legacy_two_state_handoff_uses_historical_effective_noise(self):
+        with tempfile.TemporaryDirectory() as directory:
+            job, _ = self.make_job(Path(directory))
+            record = json.loads((job / 'train_complete.json').read_text())
+            config = record['config']
+            del config['OFFSET_EPS']
+            config['ODE_BLOCK'] = 'S2NoisyIYAsXZAs0'
+            pipeline.write_json(job / 'train_complete.json', record)
+            pipeline.write_json(job / 'config.json', config)
+            with patch.dict(os.environ, config, clear=True):
+                with self.assertRaisesRegex(ValueError, 'Test recipe differs'):
+                    pipeline.prepare(job, 'test')
+                os.environ['OFFSET_EPS'] = '2e-3'
+                pipeline.prepare(job, 'test')
 
     def test_finish_requires_meaningful_full_grid(self):
         with tempfile.TemporaryDirectory() as directory:

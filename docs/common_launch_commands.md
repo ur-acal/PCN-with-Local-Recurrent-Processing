@@ -1,5 +1,10 @@
 # Common Launch Commands and SLURM Environment Contract
 
+For the paper's **floating-point D-PCN / WRN / WRN-AvgPool mismatch figure**,
+start with the [FP robustness provenance and pipeline guide](fp_robustness_paper_pipeline.md).
+It maps the manuscript asset to its fixed checkpoints, training/evaluation chains,
+extension results and redraw command; later hardware-aware runs are excluded.
+
 PCN train-to-mismatch chaining now uses [launch_pcn_pipeline.sh](../launch_scripts/launch_pcn_pipeline.sh)
 with `BACKEND=local|slurm`, `STAGE=train|test|train-test`, and accepted-step training reuse enabled by default.
 See the [PCN pipeline guide](launching_guide.md#pcn-train-to-mismatch-pipeline-local-and-slurm)
@@ -300,3 +305,28 @@ Verified on trained CIFAR-100 WRN-28-4-like PCNs, RTX 4090, batch 128, FP32, fin
 | PCNetBoundaryBN | Frozen-BN inference | 1.2469 | 0.8083 | 1.54x |
 
 Exact checkpoints, hashes, tolerance checks, RHS counts, all timing samples and peak allocated memory: [no-BN JSON](../logs/accepted_step_reuse_verification/pcn_nobn_cifar100_wrn28_4_clean.json) and [Boundary-BN JSON](../logs/accepted_step_reuse_verification/pcn_boundary_bn_cifar100_wrn28_4_clean.json). These measurements concern clean weights and a single fixed batch, not full-training duration or a full-test accuracy evaluation.
+
+## Multiplicative Extension To 1.0
+
+[Evaluation-only launcher](../launch_scripts/slurm_eval_mul_extended.sh): no-BN AvgPool/adaptive and AvgPool/Euler-5 PCNs, eight pairs each. The multiplicative top-three sets are W2/R14/R7 for CIFAR-10 and R7/R14/R4 for CIFAR-100; add the accuracy-independent original-baseline/AvgPool-main/MaxPool-main set W0/R7/R14. Deduplication gives **16 PCNs + 32 WRNs = 48 one-GPU jobs**, one model process per GPU, with levels/trials sequential. These are not the earlier eight-process-per-GPU WRN controller jobs. No training is launched. WRN evaluations save both unfused frozen and recalibrated BN, with the existing 5120-image calibration and mismatch policy; the PCNs here have no BN.
+
+Here W0 is `std_BN_wd5e-4_lr1e-1_fd0`; W2 is `std_BN_wd1e-3_lr1e-1_fd0p25`; R7/R14 are `avgMain`/`maxMain` with BN, WD1e-3/LR1e-1/fd0p25; R4 is the same recipe with `avgSC`. These are the already selected trained variants, not a new ranking at levels above 0.4. Pooled-main WRNs also replace learned shortcuts with padding; W0 additionally has a different WD/dropout recipe, so this set is not a pooling-only ablation.
+
+Run from the remote repository in the same interactive shell where the working SLURM modules have been loaded. Source the launcher; do not introduce an outer `bash -c`/`bash -l`. Workers retain the successful `source activate base; conda activate scanbase` pattern and call the existing Python evaluator directly; PCNs use the unchanged RGB evaluation worker.
+
+```bash
+export REPO_ROOT="$PWD" RUN_TAG=mul_to1_20261102
+source launch_scripts/slurm_eval_mul_extended.sh check
+source launch_scripts/slurm_eval_mul_extended.sh dry-run
+
+mkdir -p logs/scheduler_slurm
+(
+  source launch_scripts/slurm_eval_mul_extended.sh submit
+) > logs/scheduler_slurm/mul_to1_20261102.log 2>&1 < /dev/null &
+```
+
+`check` submits nothing and requires exactly one nonempty checkpoint for each task. `dry-run` prints submissions without calling `sbatch` except `--version`. Missing/ambiguous checkpoints block submission, and failures do not exit the sourcing SSH shell. Default levels are **0.45 through 1.00 in increments of 0.05**, ten trials, seed123, test batch128. Earlier levels/results are not overwritten. Set `MUL_LEVELS` explicitly for a different grid, e.g. `export MUL_LEVELS=0,0.05,0.10,0.15,0.20,0.25,0.30,0.35,0.40,0.45,0.50,0.55,0.60,0.65,0.70,0.75,0.80,0.85,0.90,0.95,1.00` for a full rerun. A fresh `RUN_TAG` is required for a distinct campaign.
+
+Checkpoint root overrides: `PCN_ADAPTIVE_ROOT`, `PCN_EULER_ROOT` (campaign roots), `WRN_BASELINE_ROOT`, `WRN_FINALDROP_ROOT` (roots containing dataset directories), `WRN_CONTROLS_ROOT`, `WRN_POOL_ROOT` (roots containing row directories). Use the printed failed paths to choose overrides rather than substitute another checkpoint silently. The local extraction of rows4/7 is under `checkpoint/baselines_wrn_controls`; the original remote jobs used `logs/wrn_controls_slurm`.
+
+SLURM logs remain `logs/slurm_jobs/slurm_<id>.out`. Inventory and submitted IDs/paths are `logs/$RUN_TAG/checkpoints.tsv` and `submissions.tsv`. Results are `logs/$RUN_TAG/results/<family>/<dataset>/WRN_<size>/`: PCN `multiplicative/result.pkl` and `run.log`; WRN `full_aggregate.csv`, `full_per_trial.csv`, and `full_clean_sanity.csv`. Expanded PCN weight caches are isolated under `logs/$RUN_TAG/expanded_weights/`; no activation-study tensor caches are requested. Existing results or recorded submissions block an accidental relaunch. No remote SLURM execution has been verified locally.

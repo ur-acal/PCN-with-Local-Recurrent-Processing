@@ -42,6 +42,7 @@ FORCE_RERUN="${FORCE_RERUN:-false}"
 BN_EVAL_MODE="${BN_EVAL_MODE:-legacy}"
 NOISE_TO_BN="${NOISE_TO_BN:-false}"
 EVAL_EXTRA_ARGS=()
+[[ -z "${OFFSET_EPS:-}" ]] || EVAL_EXTRA_ARGS+=(--offset_eps "${OFFSET_EPS}")
 [[ -z "${REHEARSAL_ROOT:-}" ]] || EVAL_EXTRA_ARGS+=(--rehearsal_root "${REHEARSAL_ROOT}")
 [[ -z "${EVAL_DATA_DIR:-}" ]] || EVAL_EXTRA_ARGS+=(--data_dir "${EVAL_DATA_DIR}")
 [[ -z "${EXPANDED_W_DIR:-}" ]] || EVAL_EXTRA_ARGS+=(--expanded_w_dir "${EXPANDED_W_DIR}")

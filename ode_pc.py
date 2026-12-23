@@ -59,7 +59,12 @@ class ODEBlockPC(nn.Module):
         self.FFconv = pc_conv.FFconv
         self.FBconv = pc_conv.FBconv
         self.bypass = pc_conv.bypass
-        self.act_fn = pc_conv.relu
+        activation = pc_conv.relu
+        if getattr(activation, "inplace", False):
+            # The RHS can apply this activation directly to a solver-owned state.
+            activation = copy.copy(activation)
+            activation.inplace = False
+        self.act_fn = activation
         # Used in ODESelfCoupleInitY
         self.b0 = pc_conv.b0
         if init_b:
@@ -1014,10 +1019,9 @@ class ODEState2FFFB(ODEBlockXInit):
                     # Assuming unrolled
                     fb_ws = self.FBconv.inp_param_sum(x)
                 weight_sum = (ff_ws, fb_ws)
-            # directly use the eps_scale
             if hasattr(self, "option_init"):
-                self.option_init["eps"] = self.eps_scale * self.offset_eps * weight_sum[1]
-            self.option_aca["eps"] = tuple(self.eps_scale * self.offset_eps * _ws for _ws in weight_sum)
+                self.option_init["eps"] = self.eps_scale * fb_ws
+            self.option_aca["eps"] = tuple(self.eps_scale * ws for ws in weight_sum)
         else:
             eps_scale = 1 if self.sde_noise_type == "mul" else x.abs().max()
             if hasattr(self, "option_init"):
@@ -1243,14 +1247,15 @@ class S2NoisyIYAs0ZAsX(State2NoMinusZ):
         return super().forward(x, layer_idx)
 
 class S2NoisyIYAsXZAs0(State2NoMinusZ):
-    def __init__(self, **kwargs):
+    def __init__(self, *, offset_eps=0.0, **kwargs):
         super().__init__(**kwargs)
+        self.offset_eps = float(offset_eps)
         self.y_init_with = "x"
         self.z_init_with = "0"
 
-    def forward(self, x, layer_idx=None):
+    def init_y(self, x):
         self._set_eps(x)
-        return super().forward(x, layer_idx)
+        return super().init_y(x)
 
 
 class S2Circ(State2NoMinusZ):
@@ -1923,11 +1928,10 @@ class ODEWrapper2State(WrapQuantizeW):
         if self._has_init_ode:
             self.original_make_z_fn = self.ode_block._make_z_ode_fn
         self.proj_fn = nn.Hardtanh(min_val=-self.v_dd, max_val=self.v_dd)
-        # Todo: What's the right eps_scale?
-        # Pick sqrt(4 * k_B * T / R) / C
         if thermal_noise:
             if offset_eps is None:
-                self.ode_block.eps_scale = (1 / self.ode_block.offset_eps) * ((4.16e-21 * 4 / self.R) ** 0.5 / self.C_fb)
+                # Johnson current noise converted to voltage noise at the feedback capacitor.
+                self.ode_block.eps_scale = (4.16e-21 * 4 / self.R) ** 0.5 / self.C_fb
             else:
                 self.ode_block.eps_scale = None
                 self.ode_block.offset_eps = offset_eps / ((self.R * self.C_fb) ** 0.5)

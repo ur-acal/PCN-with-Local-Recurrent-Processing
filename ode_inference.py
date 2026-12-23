@@ -81,6 +81,8 @@ def parse_args():
                         default=True)
     parser.add_argument("--sde_noise_type", type=str, default="mul", choices=["mul", "add"],
                         help="Only useful when self.eps is set in the ODESolver class.")
+    parser.add_argument("--offset_eps", type=float, default=None,
+                        help="Unwrapped ODE block noise amplitude. S2NoisyIYAsXZAs0 defaults to zero.")
     parser.add_argument("--mismatch_type", type=str, default="mul", choices=["mul", "add"],
                         help="Additive or multiplicative mismatch.")
     parser.add_argument("--additive_scale_mode", choices=ADDITIVE_SCALE_MODES, default="max_abs",
@@ -167,6 +169,13 @@ def parse_args():
     parser.add_argument("--weight_range_audit_only", type=lambda v: v.lower() in ('yes', 'true', 't', '1'),
                         default=False, help="Write the weight-range audit and exit without running evaluation.")
     return parser.parse_args()
+
+
+def inference_block_options(args):
+    options = {"ode_block": ODEBLOCK_CLASSES[args.ode_block], "sde_noise_type": args.sde_noise_type}
+    if args.offset_eps is not None and args.ode_wrapper is None:
+        options["offset_eps"] = args.offset_eps
+    return options
 
 
 def get_t_end(args):
@@ -328,14 +337,13 @@ def run_validation_data_gen(args, test_dataloader, ckpt_path, pc_conv, device):
         # addinig non-ideality to the original weights and then expand (expanded values have the same non-ideality)
         # Todo: This needs unrolling at each forward pass, very inefficient. Thus is not used for now.
         noisy_params["noise_level"] = unrolled_noise_level
-    ode_params = {"ode_block": ODEBLOCK_CLASSES[args.ode_block],
+    ode_params = {**inference_block_options(args),
                   "return_init": return_init,
                   "t_end": t_end * args.t_end_sf, # possibly scaling the t_end to plot the spin voltage
                   "t_end_sf": args.t_end_sf,
                   "method": args.method,
                   "switch_period": args.switch_period, "n_iters": args.switch_iter, "i_leak": args.i_leak,
                   "tol": args.tol, "ts_scale": args.ts_scale, "n_steps": args.n_steps,
-                  "sde_noise_type": args.sde_noise_type,
                   "patch_node": args.patch_node, "patch_stride": args.patch_stride, "patch_cycle": args.patch_cycle,
                   "patch_pad": args.patch_pad, "fold_scalar": args.fold_scalar}
     wrapper_params = {"ode_wrapper": ODEWrapper_CLASSES[args.ode_wrapper], "calib_path": args.state_calib,
@@ -407,10 +415,10 @@ def run_weight_range_audit(args, ckpt_path, pc_conv, device, t_end=None, return_
         return_init = list(map(lambda x: bool(int(x)), args.return_init.split(",")))
         return_init = return_init + [False] * (num_layers - len(return_init))
 
-    ode_params = {"ode_block": ODEBLOCK_CLASSES[args.ode_block], "t_end": t_end, "method": args.method,
+    ode_params = {**inference_block_options(args), "t_end": t_end, "method": args.method,
                   "tol": args.tol, "ts_scale": args.ts_scale, "n_steps": args.n_steps, "return_init": return_init,
                   "switch_period": args.switch_period, "n_iters": args.switch_iter, "i_leak": args.i_leak,
-                  "sde_noise_type": args.sde_noise_type, "mismatch_type": args.mismatch_type,
+                  "mismatch_type": args.mismatch_type,
                   "additive_scale_mode": args.additive_scale_mode,
                   "patch_node": args.patch_node, "patch_stride": args.patch_stride, "patch_cycle": args.patch_cycle,
                   "patch_pad": args.patch_pad, "fold_scalar": args.fold_scalar}
@@ -444,10 +452,10 @@ def run_test_only(args, test_dataloader, ckpt_path, pc_conv, device, return_net=
     return_init = return_init + [False] * (num_layers - len(return_init))
     if args.diff_mismatch:
         noisy_params["noise_level"] = MISMATCH_LEVELS_5b
-    ode_params = {"ode_block": ODEBLOCK_CLASSES[args.ode_block], "t_end": t_end, "method": args.method,
+    ode_params = {**inference_block_options(args), "t_end": t_end, "method": args.method,
                   "tol": args.tol, "ts_scale": args.ts_scale, "n_steps": args.n_steps, "return_init": return_init,
                   "switch_period": args.switch_period, "n_iters": args.switch_iter, "i_leak": args.i_leak,
-                  "sde_noise_type": args.sde_noise_type, "mismatch_type": args.mismatch_type,
+                  "mismatch_type": args.mismatch_type,
                   "additive_scale_mode": args.additive_scale_mode,
                   "patch_node": args.patch_node, "patch_stride": args.patch_stride, "patch_cycle": args.patch_cycle,
                   "patch_pad": args.patch_pad, "fold_scalar": args.fold_scalar}
@@ -603,11 +611,10 @@ def run_ode_inference():
     acc_dict = {}
     for t_end in t_end_list:
         logging.warning("Current t_end: {}, ground truth t_end: {}".format(t_end, gt_t_end))
-        ode_params = {"ode_block": ODEBLOCK_CLASSES[args.ode_block], "t_end": t_end, "method": args.method,
+        ode_params = {**inference_block_options(args), "t_end": t_end, "method": args.method,
                       "tol": args.tol, "ts_scale": args.ts_scale, "n_steps": args.n_steps, "return_init": return_init,
                       "switch_period": args.switch_period, "n_iters": args.switch_iter, "i_leak": args.i_leak,
-                      "sde_noise_type": args.sde_noise_type, "mismatch_type": args.mismatch_type,
-                  "additive_scale_mode": args.additive_scale_mode,
+                      "mismatch_type": args.mismatch_type, "additive_scale_mode": args.additive_scale_mode,
                       "patch_node": args.patch_node, "patch_stride": args.patch_stride, "patch_cycle": args.patch_cycle,
                       "patch_pad": args.patch_pad, "fold_scalar": args.fold_scalar}
         wrapper_params = {"ode_wrapper": ODEWrapper_CLASSES[args.ode_wrapper], "calib_path": args.state_calib,
