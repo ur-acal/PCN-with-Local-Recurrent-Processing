@@ -157,7 +157,11 @@ export TIMM_RE_PROB="${TIMM_RE_PROB:-0.0}"
 
 # Source this launcher from the configured login shell, as for
 # slurm_search_config.sh. Do not reinitialize modules or launch bash -lc here.
-sbatch --parsable \
+dependency_args=()
+if [[ -n ${SBATCH_DEPENDENCY:-} ]]; then
+  dependency_args+=("--dependency=$SBATCH_DEPENDENCY")
+fi
+sbatch --parsable "${dependency_args[@]}" \
   --gres=gpu:${GPUS_PER_JOB:-1} \
   --export=ALL \
   "${SBATCH_SCRIPT}"

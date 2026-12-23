@@ -5,7 +5,7 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --gres=gpu:1
 #SBATCH -t 90:10:00
-#SBATCH -o logs/slurm_jobs/feedforward_mc45_%j.out
+#SBATCH -o /scratch/rzeng7/repos/PCN-with-Local-Recurrent-Processing/logs/slurm_jobs/slurm_%j.out
 
 # PCN-equivalent 45-corner evaluation for a physical feedforward CNN.
 set -e

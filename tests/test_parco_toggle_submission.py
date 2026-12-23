@@ -27,8 +27,11 @@ def test_campaign_uses_the_module_configured_shell(tmp_path):
 module() {
     [[ $* == 'swap slurm slurm/24.05.0.b1' ]] || return 1
     sbatch() {
-        local worker=${!#}
-        printf '%s %s\n' "${worker##*/}" "${SBATCH_DEPENDENCY:-none}" >> calls
+        local worker=${!#} dependency=none arg
+        for arg in "$@"; do
+            case "$arg" in --dependency=*) dependency=${arg#--dependency=} ;; esac
+        done
+        printf '%s %s %s\n' "${worker##*/}" "$EXP_PREFIX" "$dependency" >> calls
         wc -l < calls
     }
 }
@@ -38,12 +41,28 @@ module swap slurm slurm/24.05.0.b1 && ( source ./launch_scripts/submit_parco_tog
     subprocess.run(['bash', '-c', shell], cwd=tmp_path, check=True, timeout=30,
                    env={'PATH': f'{tmp_path}:/usr/bin:/bin', 'HOME': str(tmp_path)})
     jobs = [line.split() for line in calls.read_text().splitlines()]
-    assert Counter(worker for worker, _ in jobs) == {
+    workers = Counter(worker for worker, _, _ in jobs)
+    assert workers == {
         'run_kdcrd_then_ft.sbatch': 10, 'feedforward_pretrain_then_ft.sbatch': 10,
         'run_mc45_toggle_ablation.sh': 24, 'run_feedforward_mc45_ablation.sh': 24,
     }
-    assert sum(parent == 'none' for _, parent in jobs) == 8
-    for job_id, (_, parent) in enumerate(jobs, start=1):
-        if parent != 'none':
-            kind, parent_id = parent.split(':')
-            assert kind == 'afterok' and 0 < int(parent_id) < job_id
+    for worker in workers:
+        directives = (tmp_path / 'launch_scripts' / worker).read_text().splitlines()
+        assert any(line.startswith('#SBATCH -o ') and
+                   line.endswith('/logs/slurm_jobs/slurm_%j.out') for line in directives)
+
+    training_ids = {}
+    shard_counts = Counter()
+    for job_id, (worker, experiment, dependency) in enumerate(jobs, start=1):
+        if worker.endswith('.sbatch'):
+            group, stage = experiment.rsplit('_', 1)
+            expected = 'none' if stage == 'pt' else f"afterok:{training_ids[group + '_pt']}"
+            assert dependency == expected
+            assert experiment not in training_ids
+            training_ids[experiment] = job_id
+        else:
+            assert dependency == f'afterok:{training_ids[experiment]}'
+            shard_counts[experiment] += 1
+    branches = {name for name in training_ids if not name.endswith('_pt')}
+    assert len(training_ids) == 20 and len(branches) == 12
+    assert shard_counts == {branch: 4 for branch in branches}

@@ -147,11 +147,16 @@ for corner_id in "${ALL_CORNER_IDS[@]}"; do
   corner_index=$((corner_index + 1))
 done
 
+dependency_args=()
+if [[ -n ${SBATCH_DEPENDENCY:-} ]]; then
+  dependency_args+=("--dependency=$SBATCH_DEPENDENCY")
+fi
+
 for ((shard = 0; shard < N_SHARDS; shard++)); do
   corner_ids="${CORNER_GROUPS[${shard}]# }"
   output_dir="${OUTPUT_ROOT}/shard_${shard}"
   jid=$(
-    sbatch --parsable \
+    sbatch --parsable "${dependency_args[@]}" \
       --export=ALL,IS_SLURM=1,REPO_ROOT="${REPO_ROOT}",N_TRIALS="${N_TRIALS}",CORNER_IDS="${corner_ids}",OUTPUT_DIR="${output_dir}" \
       "${SBATCH_SCRIPT}"
   ) || { echo "Failed to submit MC45 shard ${shard}" >&2; exit 1; }

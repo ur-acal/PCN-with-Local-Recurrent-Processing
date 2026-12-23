@@ -46,8 +46,14 @@ submission scheduler there**. The PCN pipeline sources
 `launch_scripts/slurm_search_config.sh`, the WRN pipeline sources
 `launch_scripts/slurm_search_feedforward_config.sh`, and the sharded MC45 launch
 sources `launch_scripts/slurm_run_mc45_toggle_ablation.sh`. Those schedulers use
-`sbatch` to submit the compute jobs. Preserve the selected recipe's logging
-and dependencies. A sourced launcher that needs its own path should use
+`sbatch` to submit the compute jobs. All PARCO workers write
+`logs/slurm_jobs/slurm_<job-id>.out`. The eight pretraining jobs can start
+independently. Each fine-tuning submission passes `--dependency=afterok:<PT-id>`
+to `sbatch`. Each of its four MC45 shards passes `--dependency=afterok:<FT-id>`
+for that same branch. The schedulers translate the launcher's
+`SBATCH_DEPENDENCY` variable into this command-line option. On BlueHive,
+`squeue -j <pending-job-id> -o '%i %T %E'` shows the registered dependency.
+A sourced launcher that needs its own path should use
 `${BASH_SOURCE[0]}`, since `$0` names the calling shell or script.
 
 The [PARCO submission regression test](../tests/test_parco_toggle_submission.py)

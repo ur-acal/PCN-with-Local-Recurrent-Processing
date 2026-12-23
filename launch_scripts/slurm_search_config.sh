@@ -834,16 +834,20 @@ for pooling_key in MEASURED_POOLING_MODE POOLING_BUFFER_SOURCE VOLTAGE_RAIL_MODE
       [[ ! -v "$key" ]] || sbatch_exports+=",${key}=${!key}"
     done
   fi
+  local -a submit_args=(--parsable)
+  if [[ -n ${SBATCH_DEPENDENCY:-} ]]; then
+    submit_args+=("--dependency=$SBATCH_DEPENDENCY")
+  fi
+  submit_args+=("--gres=gpu:$GPUS_PER_JOB" "--export=$sbatch_exports" "$SBATCH_SCRIPT")
   if [[ "${TC_DRY_RUN:-false}" == true ]]; then
-    printf 'sbatch --parsable --gres=gpu:%q --export=%q %q\n' "$GPUS_PER_JOB" "$sbatch_exports" "$SBATCH_SCRIPT"
+    printf 'sbatch'
+    printf ' %q' "${submit_args[@]}"
+    printf '\n'
     return 0
   fi
   jid=$(
     BLOCKS_LIST="${BLOCKS_LIST}" \
-    sbatch --parsable \
-      --gres=gpu:${GPUS_PER_JOB} \
-      --export="${sbatch_exports}" \
-      "${SBATCH_SCRIPT}"
+    sbatch "${submit_args[@]}"
   ) || { echo "Failed to submit ${EXP}" >&2; exit 1; }
   echo "  -> job ${jid}"
   JOBS_BY_EXP["${EXP}"]+="${jid}:"
